@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PulsePoint SQL Challenge</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <h1>PulsePoint SQL Challenge</h1>
+    </header>
+
+    <main class="panes">
+      <!-- Left pane: SQL editor + actions -->
+      <section class="pane pane-left">
+        <div class="pane-header">
+          <span class="pane-title">SQL Editor</span>
+          <div class="actions">
+            <button id="run-btn" class="btn btn-run" type="button">Run</button>
+            <button id="submit-btn" class="btn btn-submit" type="button">Submit</button>
+          </div>
+        </div>
+        <div id="editor" class="editor"></div>
+      </section>
+
+      <!-- Right pane: results / messages -->
+      <section class="pane pane-right">
+        <div class="pane-header">
+          <span class="pane-title">Output</span>
+        </div>
+        <div id="output" class="output">
+          <div class="message info">Write a query and click Run.</div>
+        </div>
+      </section>
+    </main>
+
+    <script src="/bundle.js"></script>
+  </body>
+</html>

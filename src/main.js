@@ -1,0 +1,215 @@
+// Frontend entry point. Bundled to public/bundle.js by esbuild.
+// Sets up the CodeMirror 6 SQL editor and wires the Run / Submit buttons.
+
+import { EditorView, basicSetup } from 'codemirror';
+import { sql } from '@codemirror/lang-sql';
+import { EditorState } from '@codemirror/state';
+
+// ---------------------------------------------------------------------------
+// Config
+// ---------------------------------------------------------------------------
+
+// Which milestone this page grades. Hard-coded for now; can be templated later.
+const MILESTONE = 1;
+
+// Minimum trimmed SQL length required to Submit (not enforced on Run).
+const MIN_SQL_LENGTH = 20;
+
+const STARTER_SQL = 'SELECT 1 AS example;';
+
+// ---------------------------------------------------------------------------
+// Run log — in-memory record of every "Run" click: { timestamp, sequence_number }.
+// Sent to the BFF with /api/grade as `run_log` (BFF just logs it for now).
+// ---------------------------------------------------------------------------
+const runLog = [];
+let runSequence = 0;
+
+function recordRun() {
+  runSequence += 1;
+  runLog.push({
+    timestamp: new Date().toISOString(),
+    sequence_number: runSequence,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Editor
+// ---------------------------------------------------------------------------
+const editor = new EditorView({
+  state: EditorState.create({
+    doc: STARTER_SQL,
+    extensions: [basicSetup, sql()],
+  }),
+  parent: document.getElementById('editor'),
+});
+
+function getSql() {
+  return editor.state.doc.toString();
+}
+
+// ---------------------------------------------------------------------------
+// Output rendering helpers
+// ---------------------------------------------------------------------------
+const outputEl = document.getElementById('output');
+
+function clearOutput() {
+  outputEl.innerHTML = '';
+}
+
+function renderMessage(text, kind) {
+  clearOutput();
+  const div = document.createElement('div');
+  div.className = `message ${kind || ''}`.trim();
+  div.textContent = text;
+  outputEl.appendChild(div);
+}
+
+function renderBanner(overall) {
+  clearOutput();
+  const banner = document.createElement('div');
+  const status = String(overall || '').toLowerCase();
+  banner.className = `banner banner-${status || 'unknown'}`;
+
+  const labels = {
+    pass: 'PASS',
+    fail: 'FAIL',
+    pass_with_warning: 'PASS (with warning)',
+  };
+  banner.textContent = labels[status] || `Result: ${overall}`;
+  outputEl.appendChild(banner);
+}
+
+function renderTable(columns, rows) {
+  clearOutput();
+
+  const cols = Array.isArray(columns) ? columns : [];
+  const data = Array.isArray(rows) ? rows : [];
+
+  if (cols.length === 0 && data.length === 0) {
+    renderMessage('Query ran successfully but returned no rows.', 'info');
+    return;
+  }
+
+  const wrap = document.createElement('div');
+  wrap.className = 'table-wrap';
+
+  const table = document.createElement('table');
+
+  const thead = document.createElement('thead');
+  const headRow = document.createElement('tr');
+  cols.forEach((c) => {
+    const th = document.createElement('th');
+    th.textContent = String(c);
+    headRow.appendChild(th);
+  });
+  thead.appendChild(headRow);
+  table.appendChild(thead);
+
+  const tbody = document.createElement('tbody');
+  data.forEach((row) => {
+    const tr = document.createElement('tr');
+    // Rows may be arrays (positional) or objects (keyed by column name).
+    const values = Array.isArray(row) ? row : cols.map((c) => row[c]);
+    values.forEach((v) => {
+      const td = document.createElement('td');
+      td.textContent = v === null || v === undefined ? 'NULL' : String(v);
+      if (v === null || v === undefined) td.classList.add('null-cell');
+      tr.appendChild(td);
+    });
+    tbody.appendChild(tr);
+  });
+  table.appendChild(tbody);
+
+  wrap.appendChild(table);
+
+  const meta = document.createElement('div');
+  meta.className = 'result-meta';
+  meta.textContent = `${data.length} row${data.length === 1 ? '' : 's'}`;
+
+  outputEl.appendChild(meta);
+  outputEl.appendChild(wrap);
+}
+
+// ---------------------------------------------------------------------------
+// Buttons / network
+// ---------------------------------------------------------------------------
+const runBtn = document.getElementById('run-btn');
+const submitBtn = document.getElementById('submit-btn');
+
+function setBusy(busy) {
+  runBtn.disabled = busy;
+  submitBtn.disabled = busy;
+}
+
+async function handleRun() {
+  recordRun();
+  setBusy(true);
+  renderMessage('Running…', 'info');
+
+  try {
+    const res = await fetch('/api/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sql: getSql() }),
+    });
+    const data = await res.json();
+
+    if (data.status === 'ok') {
+      renderTable(data.columns, data.rows);
+    } else {
+      // "blocked" or "query_error" (or anything non-ok) -> plain-text message.
+      // NOTE: candidate-facing wording is still TBD — placeholder copy.
+      renderMessage(
+        'Query did not run: ' + (data.error || 'Unknown error.'),
+        'error'
+      );
+    }
+  } catch (err) {
+    renderMessage('Query did not run: could not reach the server.', 'error');
+  } finally {
+    setBusy(false);
+  }
+}
+
+// Submit only ever fires on an explicit click of the Submit button.
+async function handleSubmit() {
+  // Minimum-length guard: block submission client-side (no request fires) if
+  // the query is too short. Run is unaffected by this check.
+  if (getSql().trim().length < MIN_SQL_LENGTH) {
+    renderMessage(
+      'Your query is too short to submit — please write a complete query.',
+      'error'
+    );
+    return;
+  }
+
+  setBusy(true);
+  renderMessage('Submitting…', 'info');
+
+  try {
+    const res = await fetch('/api/grade', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        milestone: MILESTONE,
+        sql: getSql(),
+        run_log: runLog,
+      }),
+    });
+    const data = await res.json();
+
+    if (data.error) {
+      renderMessage('Submission error: ' + data.error, 'error');
+    } else {
+      // Only { overall, error } is expected here — no diff/table detail.
+      renderBanner(data.overall);
+    }
+  } catch (err) {
+    renderMessage('Submission error: could not reach the server.', 'error');
+  } finally {
+    setBusy(false);
+  }
+}
+
+runBtn.addEventListener('click', handleRun);
+submitBtn.addEventListener('click', handleSubmit);

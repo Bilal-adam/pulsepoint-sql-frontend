@@ -79,17 +79,9 @@ function renderBanner(overall) {
   outputEl.appendChild(banner);
 }
 
-function renderTable(columns, rows) {
-  clearOutput();
-
-  const cols = Array.isArray(columns) ? columns : [];
-  const data = Array.isArray(rows) ? rows : [];
-
-  if (cols.length === 0 && data.length === 0) {
-    renderMessage('Query ran successfully but returned no rows.', 'info');
-    return;
-  }
-
+// Build a scrollable table element from columns + rows. Shared by the live
+// query output (renderTable) and the static sample-data preview.
+function buildTableElement(cols, data) {
   const wrap = document.createElement('div');
   wrap.className = 'table-wrap';
 
@@ -121,13 +113,65 @@ function renderTable(columns, rows) {
   table.appendChild(tbody);
 
   wrap.appendChild(table);
+  return wrap;
+}
+
+function renderTable(columns, rows) {
+  clearOutput();
+
+  const cols = Array.isArray(columns) ? columns : [];
+  const data = Array.isArray(rows) ? rows : [];
+
+  if (cols.length === 0 && data.length === 0) {
+    renderMessage('Query ran successfully but returned no rows.', 'info');
+    return;
+  }
 
   const meta = document.createElement('div');
   meta.className = 'result-meta';
   meta.textContent = `${data.length} row${data.length === 1 ? '' : 's'}`;
 
   outputEl.appendChild(meta);
-  outputEl.appendChild(wrap);
+  outputEl.appendChild(buildTableElement(cols, data));
+}
+
+// ---------------------------------------------------------------------------
+// Static sample-data preview (vendor_table3_raw) shown before any Run/Submit.
+// Hardcoded — no API call, no dependency on the live service.
+// ---------------------------------------------------------------------------
+const SAMPLE_COLUMNS = [
+  'day',
+  'user_id',
+  'device',
+  'vendor_batch_id',
+  'ingestion_date',
+  'region',
+  'app_version',
+  'is_internal',
+];
+
+const SAMPLE_ROWS = [
+  ['2026-07-01', 100234, 'ios', 'vb_20260701_01', '2026-07-02 03:15:22', 'us-east', '4.12.0', false],
+  ['2026-07-01', 100987, 'android', 'vb_20260701_01', '2026-07-02 03:15:22', 'us-west', '4.12.0', false],
+  ['2026-07-01', 100045, 'web', 'vb_20260701_02', '2026-07-02 03:16:04', 'eu-central', '4.11.3', true],
+  ['2026-07-02', 101532, 'ios', 'vb_20260702_01', '2026-07-03 02:58:47', 'apac', '4.12.1', false],
+  ['2026-07-02', 100987, 'android', 'vb_20260702_01', '2026-07-03 02:58:47', 'us-west', '4.12.1', false],
+];
+
+function renderSamplePreview() {
+  clearOutput();
+
+  const label = document.createElement('div');
+  label.className = 'sample-label';
+  label.textContent = 'Sample data (vendor_table3_raw) — first 5 rows';
+
+  const note = document.createElement('div');
+  note.className = 'sample-note';
+  note.textContent = 'Preview only — this is not query output. Click Run to execute your query.';
+
+  outputEl.appendChild(label);
+  outputEl.appendChild(note);
+  outputEl.appendChild(buildTableElement(SAMPLE_COLUMNS, SAMPLE_ROWS));
 }
 
 // ---------------------------------------------------------------------------
@@ -213,3 +257,7 @@ async function handleSubmit() {
 
 runBtn.addEventListener('click', handleRun);
 submitBtn.addEventListener('click', handleSubmit);
+
+// Show the static sample-data preview on load, before any Run/Submit. The first
+// Run replaces it with live query output via renderTable (see handleRun).
+renderSamplePreview();

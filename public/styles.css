@@ -160,6 +160,28 @@ body {
   margin-bottom: 8px;
 }
 
+/* Static sample-data preview — visually distinct from live query output. */
+.sample-label {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: #fbbf24;
+  background: rgba(217, 119, 6, 0.12);
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+  padding: 5px 10px;
+  margin-bottom: 8px;
+}
+
+.sample-note {
+  color: var(--muted);
+  font-size: 12px;
+  font-style: italic;
+  margin-bottom: 12px;
+}
+
 .table-wrap {
   overflow-x: auto;
   border: 1px solid var(--border);

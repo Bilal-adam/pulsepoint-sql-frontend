@@ -19,6 +19,12 @@ const MIN_SQL_LENGTH = 20;
 
 const STARTER_SQL = 'SELECT 1 AS example;';
 
+// Generic, uninformative message shown whenever a guardrail trips (status /
+// overall === "blocked"), regardless of which guardrail it was. query_error
+// still surfaces the real backend message; blocked never does.
+const BLOCKED_MESSAGE =
+  "This query can't be run in this environment. Please write a query that selects and analyzes the provided data directly.";
+
 // Timestamp marking the start of the current behavioral sample. Captured at
 // page load and reset after each Submit response so every Submit attempt
 // measures a fresh sample. Sent to the BFF with /api/grade so it can compute
@@ -213,11 +219,12 @@ async function handleRun() {
 
     if (data.status === 'ok') {
       renderTable(data.columns, data.rows);
+    } else if (data.status === 'blocked') {
+      renderMessage(BLOCKED_MESSAGE, 'error');
     } else {
-      // "blocked" or "query_error" (or anything non-ok) -> plain-text message.
-      // NOTE: candidate-facing wording is still TBD — placeholder copy.
+      // query_error (or any other unexpected non-ok status) -> show the real message.
       renderMessage(
-        'Query did not run: ' + (data.error || 'Unknown error.'),
+        "Query didn't run — " + (data.error || 'Unknown error.'),
         'error'
       );
     }
@@ -256,10 +263,12 @@ async function handleSubmit() {
     });
     const data = await res.json();
 
-    if (data.error) {
-      renderMessage('Submission error: ' + data.error, 'error');
+    if (data.overall === 'blocked') {
+      renderMessage(BLOCKED_MESSAGE, 'error');
+    } else if (data.overall === 'query_error') {
+      renderMessage('Submission error — ' + (data.error || 'Unknown error.'), 'error');
     } else {
-      // Only { overall, error } is expected here — no diff/table detail.
+      // pass / fail / pass_with_warning -> banner, unchanged.
       renderBanner(data.overall);
     }
   } catch (err) {

@@ -17,8 +17,14 @@ const MIN_SQL_LENGTH = 20;
 
 const STARTER_SQL = 'SELECT 1 AS example;';
 
+// Single timestamp captured once when the page loads. Sent to the BFF with
+// /api/grade so it can compute time-to-first-run behavioral signals. Advisory
+// only — never affects grading or client-visible responses.
+const pageLoadTimestamp = new Date().toISOString();
+
 // ---------------------------------------------------------------------------
-// Run log — in-memory record of every "Run" click: { timestamp, sequence_number }.
+// Run log — in-memory record of every "Run" click:
+// { timestamp, sequence_number, sql_length, sql_text }.
 // Sent to the BFF with /api/grade as `run_log` (BFF just logs it for now).
 // ---------------------------------------------------------------------------
 const runLog = [];
@@ -26,9 +32,12 @@ let runSequence = 0;
 
 function recordRun() {
   runSequence += 1;
+  const currentSql = getSql();
   runLog.push({
     timestamp: new Date().toISOString(),
     sequence_number: runSequence,
+    sql_length: currentSql.length,
+    sql_text: currentSql,
   });
 }
 
@@ -238,6 +247,7 @@ async function handleSubmit() {
         milestone: MILESTONE,
         sql: getSql(),
         run_log: runLog,
+        page_load_timestamp: pageLoadTimestamp,
       }),
     });
     const data = await res.json();

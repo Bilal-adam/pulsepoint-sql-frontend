@@ -97,13 +97,56 @@ app.post('/api/run', async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// Behavioral signal: bulk-paste vs. iterative-build detection.
+//
+// Advisory only. Computed entirely from candidate telemetry that the client
+// already sends (run_log + page_load_timestamp) plus the submitted sql. The
+// result is logged server-side and NEVER returned to the browser or used for
+// scoring. Guards against an empty/malformed run_log so the endpoint never
+// crashes — in the degenerate case we default bulk_pattern to true and metrics
+// to 0/null.
+// ---------------------------------------------------------------------------
+function computeBehaviorSignal(run_log, page_load_timestamp, sql) {
+  const runs = Array.isArray(run_log) ? run_log : [];
+  const finalLength = typeof sql === 'string' ? sql.length : 0;
+
+  const numRuns = runs.length;
+  const firstRun = numRuns > 0 ? runs[0] : null;
+  const firstRunLength =
+    firstRun && typeof firstRun.sql_length === 'number' ? firstRun.sql_length : 0;
+
+  const growthRatio = finalLength > 0 ? firstRunLength / finalLength : 0;
+
+  let timeToFirstRunSeconds = null;
+  if (firstRun && firstRun.timestamp && page_load_timestamp) {
+    const delta =
+      new Date(firstRun.timestamp) - new Date(page_load_timestamp);
+    // Guard against unparseable timestamps yielding NaN.
+    timeToFirstRunSeconds = Number.isFinite(delta) ? delta / 1000 : null;
+  }
+
+  const bulkPattern =
+    numRuns === 0 ? true : numRuns <= 1 && growthRatio >= 0.9;
+
+  return {
+    num_runs: numRuns,
+    first_run_length: firstRunLength,
+    final_length: finalLength,
+    growth_ratio: growthRatio,
+    time_to_first_run_seconds: timeToFirstRunSeconds,
+    bulk_pattern: bulkPattern,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // POST /api/grade — forward { milestone, sql, intermediate_sql? } to
 // {UPSTREAM}/grade. The upstream response contains answer-key detail
 // (final_report / intermediate_diagnostic) which MUST NOT reach the browser.
 // We log the full response server-side and return only { overall, error }.
 // ---------------------------------------------------------------------------
 app.post('/api/grade', async (req, res) => {
-  const { milestone, sql, intermediate_sql, run_log } = req.body || {};
+  const { milestone, sql, intermediate_sql, run_log, page_load_timestamp } =
+    req.body || {};
 
   if (typeof sql !== 'string' || milestone === undefined || milestone === null) {
     return res.status(400).json({
@@ -130,13 +173,11 @@ app.post('/api/grade', async (req, res) => {
     payload.intermediate_sql = intermediate_sql;
   }
 
-  // run_log is candidate telemetry (Run-click timestamps). We just log it.
-  if (Array.isArray(run_log)) {
-    console.log(
-      `[/api/grade] run_log for milestone=${milestone}: ${run_log.length} run(s)`,
-      JSON.stringify(run_log)
-    );
-  }
+  // Advisory behavioral signal: distinguish a bulk paste-and-submit from an
+  // iterative build. Computed from candidate telemetry (run_log timestamps +
+  // sql_length) and the page-load timestamp. This is server-side only and
+  // NEVER influences grading or the client-visible response.
+  const behavior = computeBehaviorSignal(run_log, page_load_timestamp, sql);
 
   try {
     const { body } = await forwardToUpstream('/grade', payload);
@@ -147,8 +188,25 @@ app.post('/api/grade', async (req, res) => {
       `[/api/grade] FULL upstream response (server-side only): ${JSON.stringify(body)}`
     );
 
+    // Emit the behavioral signal as a single structured server-side log line.
+    // These metrics are advisory only and MUST NOT be added to the response.
+    console.log(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        milestone,
+        num_runs: behavior.num_runs,
+        first_run_length: behavior.first_run_length,
+        final_length: behavior.final_length,
+        growth_ratio: behavior.growth_ratio,
+        time_to_first_run_seconds: behavior.time_to_first_run_seconds,
+        bulk_pattern: behavior.bulk_pattern,
+        overall: body.overall ?? null,
+      })
+    );
+
     // Strip down: return ONLY overall + error to the browser. Never forward
-    // final_report or intermediate_diagnostic (they hold answer-key data).
+    // final_report or intermediate_diagnostic (they hold answer-key data),
+    // and never any of the behavioral metrics computed above.
     return res.json({
       overall: body.overall ?? null,
       error: body.error ?? null,

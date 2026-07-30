@@ -35,6 +35,10 @@ body {
 }
 
 .topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
   padding: 12px 20px;
   border-bottom: 1px solid var(--border);
   background: var(--panel);
@@ -45,6 +49,36 @@ body {
   font-size: 16px;
   font-weight: 600;
   letter-spacing: 0.2px;
+}
+
+.milestone {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.milestone label {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--muted);
+}
+
+.milestone select {
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+.milestone select:focus {
+  outline: none;
+  border-color: var(--accent);
 }
 
 .panes {

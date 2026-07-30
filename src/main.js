@@ -9,10 +9,10 @@ import { EditorState } from '@codemirror/state';
 // Config
 // ---------------------------------------------------------------------------
 
-// Which milestone this page grades. Hard-coded for now; can be templated later.
-// Must be one of the execution service's enum values: "basic" | "intermediate"
-// | "advanced".
-const MILESTONE = 'basic';
+// The milestone this page grades is chosen from the #milestone-select dropdown
+// (one of the execution service's enum values: "basic" | "intermediate" |
+// "advanced"). Read at submit time via getMilestone() so a mid-session change
+// to the dropdown takes effect on the next Submit.
 
 // Minimum trimmed SQL length required to Submit (not enforced on Run).
 const MIN_SQL_LENGTH = 20;
@@ -64,6 +64,13 @@ const editor = new EditorView({
 
 function getSql() {
   return editor.state.doc.toString();
+}
+
+// Current milestone from the dropdown, read at call time (not cached) so the
+// latest selection is used. Falls back to "basic" if the element is missing.
+function getMilestone() {
+  const el = document.getElementById('milestone-select');
+  return el ? el.value : 'basic';
 }
 
 // ---------------------------------------------------------------------------
@@ -255,7 +262,7 @@ async function handleSubmit() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        milestone: MILESTONE,
+        milestone: getMilestone(),
         sql: getSql(),
         run_log: runLog,
         page_load_timestamp: pageLoadTimestamp,

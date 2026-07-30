@@ -10,17 +10,21 @@ import { EditorState } from '@codemirror/state';
 // ---------------------------------------------------------------------------
 
 // Which milestone this page grades. Hard-coded for now; can be templated later.
-const MILESTONE = 1;
+// Must be one of the execution service's enum values: "basic" | "intermediate"
+// | "advanced".
+const MILESTONE = 'basic';
 
 // Minimum trimmed SQL length required to Submit (not enforced on Run).
 const MIN_SQL_LENGTH = 20;
 
 const STARTER_SQL = 'SELECT 1 AS example;';
 
-// Single timestamp captured once when the page loads. Sent to the BFF with
-// /api/grade so it can compute time-to-first-run behavioral signals. Advisory
-// only — never affects grading or client-visible responses.
-const pageLoadTimestamp = new Date().toISOString();
+// Timestamp marking the start of the current behavioral sample. Captured at
+// page load and reset after each Submit response so every Submit attempt
+// measures a fresh sample. Sent to the BFF with /api/grade so it can compute
+// time-to-first-run behavioral signals. Advisory only — never affects grading
+// or client-visible responses.
+let pageLoadTimestamp = new Date().toISOString();
 
 // ---------------------------------------------------------------------------
 // Run log — in-memory record of every "Run" click:
@@ -262,6 +266,13 @@ async function handleSubmit() {
     renderMessage('Submission error: could not reach the server.', 'error');
   } finally {
     setBusy(false);
+    // Start a fresh behavioral sample for the next Submit attempt: clear the
+    // run log (in place, since it's a const reference sent by identity) and
+    // re-baseline the page-load timestamp and run sequence. Runs regardless of
+    // pass/fail/error so leftover entries never carry over between attempts.
+    runLog.length = 0;
+    runSequence = 0;
+    pageLoadTimestamp = new Date().toISOString();
   }
 }
 

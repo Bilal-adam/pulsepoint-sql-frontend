@@ -22,6 +22,12 @@ const PORT = process.env.PORT || 3000;
 // Minimum trimmed SQL length required to Submit (mirrors the client check).
 const MIN_SQL_LENGTH = 20;
 
+// Generic message substituted for the real guardrail reason on any "blocked"
+// result, so the specific guardrail detail never leaves the server. Must stay
+// word-for-word identical to BLOCKED_MESSAGE in src/main.js.
+const BLOCKED_MESSAGE =
+  "This query can't be run in this environment. Please write a query that selects and analyzes the provided data directly.";
+
 // Secret config — read from env, never shipped to the browser.
 const API_KEY = process.env.PULSEPOINT_API_KEY;
 const API_BASE_URL = process.env.PULSEPOINT_API_BASE_URL;
@@ -83,7 +89,12 @@ app.post('/api/run', async (req, res) => {
 
   try {
     const { body } = await forwardToUpstream('/run', { sql });
-    // /run response is returned unchanged: { status, columns, rows, error }.
+    // /run response passes through unchanged EXCEPT that a "blocked" result has
+    // its guardrail-specific error replaced with the generic BLOCKED_MESSAGE so
+    // the real reason never reaches the client. query_error keeps its real error.
+    if (body.status === 'blocked') {
+      return res.json({ ...body, error: BLOCKED_MESSAGE });
+    }
     return res.json(body);
   } catch (err) {
     console.error('[/api/run] upstream request failed:', err);
@@ -206,10 +217,14 @@ app.post('/api/grade', async (req, res) => {
 
     // Strip down: return ONLY overall + error to the browser. Never forward
     // final_report or intermediate_diagnostic (they hold answer-key data),
-    // and never any of the behavioral metrics computed above.
+    // and never any of the behavioral metrics computed above. On a "blocked"
+    // result, replace the guardrail-specific error with the generic
+    // BLOCKED_MESSAGE so the real reason never leaves the server.
+    const clientError =
+      body.overall === 'blocked' ? BLOCKED_MESSAGE : body.error ?? null;
     return res.json({
       overall: body.overall ?? null,
-      error: body.error ?? null,
+      error: clientError,
     });
   } catch (err) {
     console.error('[/api/grade] upstream request failed:', err);

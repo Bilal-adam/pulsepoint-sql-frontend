@@ -39,13 +39,33 @@
         <div id="editor" class="editor"></div>
       </section>
 
-      <!-- Right pane: results / messages -->
+      <!-- Middle pane: results / messages -->
       <section class="pane pane-right">
         <div class="pane-header">
           <span class="pane-title">Output</span>
         </div>
         <div id="output" class="output">
           <div class="message info">Write a query and click Run.</div>
+        </div>
+      </section>
+
+      <!-- Right pane: in-page chat with the assistant bot (screening or
+           milestone, per the ?stage= URL param). Wired to /api/chat/message
+           by main.js; auto-loads the bot's opening message on page load. -->
+      <section class="pane pane-chat">
+        <div class="pane-header">
+          <span class="pane-title">Assistant</span>
+        </div>
+        <div id="chat-history" class="chat-history"></div>
+        <div class="chat-input-row">
+          <input
+            id="chat-input"
+            class="chat-input"
+            type="text"
+            placeholder="Message the assistant…"
+            autocomplete="off"
+          />
+          <button id="chat-send-btn" class="btn btn-run" type="button">Send</button>
         </div>
       </section>
     </main>

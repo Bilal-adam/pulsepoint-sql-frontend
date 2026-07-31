@@ -313,3 +313,94 @@ tbody tr:nth-child(even) {
   border: 1px solid var(--border);
   color: var(--muted);
 }
+
+/* ---------------------------------------------------------------------------
+   Chat panel — a third pane alongside the editor/output. Reuses the existing
+   pane column layout and colour palette: panel-2/border for bot bubbles, the
+   --run blue for the candidate's own bubbles, and the error palette for system
+   messages (mirrors .message.error).
+   --------------------------------------------------------------------------- */
+.pane-chat {
+  border-left: 1px solid var(--border);
+}
+
+.chat-history {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chat-msg {
+  max-width: 82%;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Bot: left-aligned, panel surface — same language as .banner-unknown. */
+.chat-msg-bot {
+  align-self: flex-start;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+/* Candidate: right-aligned, accent-blue surface (the --run action colour). */
+.chat-msg-user {
+  align-self: flex-end;
+  background: var(--run);
+  color: #fff;
+}
+
+/* System/error notice: full width, error palette — mirrors .message.error. */
+.chat-msg-system {
+  align-self: stretch;
+  background: var(--error-bg);
+  border: 1px solid var(--error-border);
+  color: var(--error-text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* Loading placeholder while awaiting a bot response. */
+.chat-msg-loading {
+  align-self: flex-start;
+  color: var(--muted);
+  font-style: italic;
+}
+
+.chat-input-row {
+  display: flex;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--panel-2);
+}
+
+.chat-input {
+  flex: 1;
+  min-width: 0;
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.chat-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.chat-input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

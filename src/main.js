@@ -436,3 +436,128 @@ if (IS_SCREENING) {
 } else {
   renderSamplePreview('vendor_table3_raw', SAMPLE_COLUMNS, SAMPLE_ROWS);
 }
+
+// ---------------------------------------------------------------------------
+// Chat panel — in-page assistant wired to /api/chat/message.
+//
+// Purely additive: does not touch the editor/output/Run/Submit logic above.
+// Reuses the same `stage` this page already derived from the URL (screening vs
+// milestone/default) for every call — no separate detection. State is kept in
+// module-level variables only (no localStorage/sessionStorage), matching the
+// project's no-browser-storage rule.
+// ---------------------------------------------------------------------------
+const CHAT_STAGE = IS_SCREENING ? 'screening' : 'milestone';
+
+// Random per-session identifier required by Dify as its "user" field. Distinct
+// from any milestone-tracking user_id used elsewhere. Uses crypto.randomUUID()
+// when available, with a plain RFC-4122-v4 fallback.
+function generateChatUserId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+const difyUserId = generateChatUserId();
+
+// Dify conversation id: "" tells the backend/Dify to start a new conversation;
+// updated from each response so the thread continues across turns.
+let chatConversationId = '';
+
+const chatHistoryEl = document.getElementById('chat-history');
+const chatInputEl = document.getElementById('chat-input');
+const chatSendBtn = document.getElementById('chat-send-btn');
+
+// role: 'bot' | 'user' | 'system'. Appends a bubble and keeps the view pinned
+// to the newest message. Returns the element so callers can remove it (loading).
+function appendChatMessage(text, role) {
+  const div = document.createElement('div');
+  div.className = `chat-msg chat-msg-${role}`;
+  div.textContent = text;
+  chatHistoryEl.appendChild(div);
+  chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
+  return div;
+}
+
+function appendChatLoading() {
+  const div = document.createElement('div');
+  div.className = 'chat-msg chat-msg-loading';
+  div.textContent = '…';
+  chatHistoryEl.appendChild(div);
+  chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
+  return div;
+}
+
+function setChatBusy(busy) {
+  chatInputEl.disabled = busy;
+  chatSendBtn.disabled = busy;
+  if (!busy) chatInputEl.focus();
+}
+
+// Post one chat turn. `optimistic` controls whether the candidate's own message
+// is rendered first (true for user sends; false for the silent opening trigger).
+async function sendChatMessage(message, optimistic) {
+  if (optimistic) appendChatMessage(message, 'user');
+  setChatBusy(true);
+  const loading = appendChatLoading();
+
+  try {
+    const res = await fetch('/api/chat/message', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        stage: CHAT_STAGE,
+        message,
+        conversation_id: chatConversationId,
+        dify_user_id: difyUserId,
+      }),
+    });
+    const data = await res.json();
+    loading.remove();
+
+    if (data && data.error) {
+      // Backend { error: true, message } shape -> visible system message.
+      appendChatMessage(
+        data.message || 'The assistant is unavailable right now. Please try again.',
+        'system'
+      );
+    } else {
+      if (typeof data.conversation_id === 'string' && data.conversation_id) {
+        chatConversationId = data.conversation_id;
+      }
+      appendChatMessage(data.answer || '(no response)', 'bot');
+    }
+  } catch (err) {
+    loading.remove();
+    appendChatMessage('Could not reach the assistant. Please try again.', 'system');
+  } finally {
+    setChatBusy(false);
+  }
+}
+
+function handleChatSend() {
+  const text = chatInputEl.value.trim();
+  if (!text) return;
+  chatInputEl.value = '';
+  sendChatMessage(text, true);
+}
+
+// Only wire the chat if its DOM is present (defensive; it always is).
+if (chatHistoryEl && chatInputEl && chatSendBtn) {
+  chatSendBtn.addEventListener('click', handleChatSend);
+  chatInputEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleChatSend();
+    }
+  });
+
+  // Kick off the bot's opening message on load: an empty message is the
+  // backend's "start" trigger, so the candidate sees the greeting/task without
+  // having to type first.
+  sendChatMessage('', false);
+}

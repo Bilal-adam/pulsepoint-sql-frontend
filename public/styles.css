@@ -81,6 +81,33 @@ body {
   border-color: var(--accent);
 }
 
+/* Screening-mode "Problem: X" indicator — replaces the milestone dropdown.
+   Mirrors the .milestone layout/label conventions. Shown by main.js only when
+   ?stage=screening. */
+.problem-indicator {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.problem-label {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--muted);
+}
+
+.problem-value {
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+
 .panes {
   flex: 1;
   display: flex;

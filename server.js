@@ -235,6 +235,34 @@ app.post('/api/grade', async (req, res) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// POST /api/log-screening-behavior — screening mode (Track A) telemetry.
+//
+// Screening mode has no Submit, so the client posts its running run_log on every
+// Run click. Advisory/logging only, exactly like /api/grade's behavioral block:
+// the computed metrics NEVER affect anything returned to the candidate, and this
+// endpoint returns only { ok: true } (never any of the computed metrics).
+// ---------------------------------------------------------------------------
+app.post('/api/log-screening-behavior', (req, res) => {
+  const { stage, problem, sql, run_log, page_load_timestamp } = req.body || {};
+  // Reuse the existing behavioral-signal computation — do not duplicate it.
+  const behavior = computeBehaviorSignal(run_log, page_load_timestamp, sql);
+  console.log(
+    JSON.stringify({
+      timestamp: new Date().toISOString(),
+      stage: stage || 'screening',
+      problem: problem || null,
+      num_runs: behavior.num_runs,
+      first_run_length: behavior.first_run_length,
+      final_length: behavior.final_length,
+      growth_ratio: behavior.growth_ratio,
+      time_to_first_run_seconds: behavior.time_to_first_run_seconds,
+      bulk_pattern: behavior.bulk_pattern,
+    })
+  );
+  return res.json({ ok: true });
+});
+
 app.listen(PORT, () => {
   console.log(`[startup] PulsePoint SQL frontend listening on http://localhost:${PORT}`);
   console.log(`[startup] Proxying to upstream: ${API_BASE_URL || '(unset)'}`);

@@ -92,6 +92,25 @@ function initMilestoneFromUrl() {
 initMilestoneFromUrl();
 
 // ---------------------------------------------------------------------------
+// Screening mode (Track A) detection
+//
+// Activated ONLY by ?stage=screening. In screening mode this page is a practice
+// sandbox against one of four small reference tables (selected by ?problem=A..D):
+// only Run is used (no grading), the milestone dropdown and Submit button are
+// hidden, a "Problem: X" indicator replaces the dropdown, and the preview shows
+// that problem's table. Any other or missing `stage` value leaves the page in
+// Milestone-bot mode (Track B), fully unchanged.
+// ---------------------------------------------------------------------------
+const screeningParams = new URLSearchParams(window.location.search);
+const IS_SCREENING = screeningParams.get('stage') === 'screening';
+
+// Problem letter A/B/C/D. Missing/invalid falls back to "A" (never crashes).
+const PROBLEM_LETTER = (() => {
+  const p = (screeningParams.get('problem') || '').toUpperCase();
+  return ['A', 'B', 'C', 'D'].includes(p) ? p : 'A';
+})();
+
+// ---------------------------------------------------------------------------
 // Output rendering helpers
 // ---------------------------------------------------------------------------
 const outputEl = document.getElementById('output');
@@ -202,12 +221,60 @@ const SAMPLE_ROWS = [
   ['2026-07-02', 100987, 'android', 'vb_20260702_01', '2026-07-03 02:58:47', 'us-west', '4.12.1', false],
 ];
 
-function renderSamplePreview() {
+// Screening-mode (Track A) reference tables, keyed by problem letter. Same
+// shape as SAMPLE_COLUMNS/SAMPLE_ROWS above: a table name plus columns + static
+// preview rows. These tables already exist in the execution service alongside
+// vendor_table3_raw, so POST /api/run works against them unmodified.
+const PROBLEM_TABLES = {
+  A: {
+    table: 'transactions',
+    columns: ['transaction_id', 'customer_id', 'amount', 'transaction_date'],
+    rows: [
+      ['101', 'C1', 250.00, '2024-01-03'],
+      ['102', 'C1', 90.00,  '2024-01-05'],
+      ['103', 'C2', 400.00, '2024-01-04'],
+      ['104', 'C2', 150.00, '2024-01-04'],
+    ],
+  },
+  B: {
+    table: 'sales_reps',
+    columns: ['rep_id', 'region', 'total_sales'],
+    rows: [
+      ['R1', 'West', 50000],
+      ['R2', 'West', 50000],
+      ['R3', 'West', 42000],
+      ['R4', 'East', 61000],
+    ],
+  },
+  C: {
+    table: 'user_profiles',
+    columns: ['user_id', 'tags'],
+    rows: [
+      ['U1', 'python|sql|excel'],
+      ['U2', 'sql|tableau'],
+      ['U3', 'python|sql'],
+    ],
+  },
+  D: {
+    table: 'exam_scores',
+    columns: ['student_id', 'class_id', 'score'],
+    rows: [
+      ['S1', 'C1', 95],
+      ['S2', 'C1', 95],
+      ['S3', 'C1', 88],
+      ['S4', 'C1', 80],
+    ],
+  },
+};
+
+// Parameterized so both modes share one render path: Track B passes the default
+// vendor_table3_raw constants; screening mode passes the chosen problem table.
+function renderSamplePreview(tableName, columns, rows) {
   clearOutput();
 
   const label = document.createElement('div');
   label.className = 'sample-label';
-  label.textContent = 'Sample data (vendor_table3_raw) — first 5 rows';
+  label.textContent = `Sample data (${tableName}) — first ${rows.length} rows`;
 
   const note = document.createElement('div');
   note.className = 'sample-note';
@@ -215,7 +282,7 @@ function renderSamplePreview() {
 
   outputEl.appendChild(label);
   outputEl.appendChild(note);
-  outputEl.appendChild(buildTableElement(SAMPLE_COLUMNS, SAMPLE_ROWS));
+  outputEl.appendChild(buildTableElement(columns, rows));
 }
 
 // ---------------------------------------------------------------------------
@@ -229,8 +296,35 @@ function setBusy(busy) {
   submitBtn.disabled = busy;
 }
 
+// Screening-mode behavioral telemetry (Requirement 3). Screening has no Submit,
+// so there is no natural "final" moment — instead the running run_log is sent on
+// every Run click. Fire-and-forget: it never blocks handleRun()'s UI flow and a
+// failure to reach the endpoint never surfaces to the candidate or affects Run.
+// No-op outside screening mode. Advisory/logging only.
+function logScreeningBehavior() {
+  if (!IS_SCREENING) return;
+  try {
+    fetch('/api/log-screening-behavior', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        stage: 'screening',
+        problem: PROBLEM_LETTER,
+        sql: getSql(),
+        run_log: runLog,
+        page_load_timestamp: pageLoadTimestamp,
+      }),
+    }).catch(() => {});
+  } catch (err) {
+    console.warn('screening telemetry not sent');
+  }
+}
+
 async function handleRun() {
   recordRun();
+  // Fire-and-forget screening telemetry (no-op in Track B). recordRun() has
+  // already pushed this click, so the sent run_log includes the current Run.
+  logScreeningBehavior();
   setBusy(true);
   renderMessage('Running…', 'info');
 
@@ -313,6 +407,32 @@ async function handleSubmit() {
 runBtn.addEventListener('click', handleRun);
 submitBtn.addEventListener('click', handleSubmit);
 
-// Show the static sample-data preview on load, before any Run/Submit. The first
-// Run replaces it with live query output via renderTable (see handleRun).
-renderSamplePreview();
+// Apply the screening-mode header layout: hide the milestone dropdown and the
+// Submit button (screening never grades) and reveal the "Problem: X" indicator.
+// No-op in Track B. display is toggled directly (not the [hidden] attribute) so
+// the .milestone { display: flex } rule can never override it.
+function initScreeningMode() {
+  if (!IS_SCREENING) return;
+
+  const milestoneControls = document.getElementById('milestone-controls');
+  if (milestoneControls) milestoneControls.style.display = 'none';
+  if (submitBtn) submitBtn.style.display = 'none';
+
+  const indicator = document.getElementById('problem-indicator');
+  const value = document.getElementById('problem-value');
+  if (value) value.textContent = PROBLEM_LETTER;
+  if (indicator) indicator.style.display = 'flex';
+}
+
+initScreeningMode();
+
+// Show the static sample-data preview on load, before any Run/Submit. In
+// screening mode this is the selected problem's reference table; otherwise the
+// default vendor_table3_raw. The first Run replaces it with live query output
+// via renderTable (see handleRun).
+if (IS_SCREENING) {
+  const preview = PROBLEM_TABLES[PROBLEM_LETTER];
+  renderSamplePreview(preview.table, preview.columns, preview.rows);
+} else {
+  renderSamplePreview('vendor_table3_raw', SAMPLE_COLUMNS, SAMPLE_ROWS);
+}

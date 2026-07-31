@@ -9,13 +9,20 @@
   <body>
     <header class="topbar">
       <h1>PulsePoint SQL Challenge</h1>
-      <div class="milestone">
+      <div class="milestone" id="milestone-controls">
         <label for="milestone-select">Milestone:</label>
         <select id="milestone-select">
           <option value="basic" selected>basic</option>
           <option value="intermediate">intermediate</option>
           <option value="advanced">advanced</option>
         </select>
+      </div>
+      <!-- Screening mode (Track A) indicator; shown by main.js in place of the
+           milestone dropdown. Default-hidden via inline display:none so it never
+           appears in Milestone-bot mode (Track B). -->
+      <div class="problem-indicator" id="problem-indicator" style="display: none;">
+        <span class="problem-label">Problem:</span>
+        <span class="problem-value" id="problem-value"></span>
       </div>
     </header>
 

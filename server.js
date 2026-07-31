@@ -39,6 +39,23 @@ if (!API_KEY || !API_BASE_URL) {
   );
 }
 
+// Dify chat config — secrets read from env, never shipped to the browser. Two
+// separate app keys: one per bot (Track A screening vs Track B milestone).
+const DIFY_API_BASE_URL = process.env.DIFY_API_BASE_URL;
+const DIFY_MILESTONE_API_KEY = process.env.DIFY_MILESTONE_API_KEY;
+const DIFY_SCREENING_API_KEY = process.env.DIFY_SCREENING_API_KEY;
+
+if (!DIFY_API_BASE_URL || !DIFY_MILESTONE_API_KEY || !DIFY_SCREENING_API_KEY) {
+  console.warn(
+    '[startup] WARNING: DIFY_API_BASE_URL / DIFY_MILESTONE_API_KEY / DIFY_SCREENING_API_KEY ' +
+      'are not all set. /api/chat/message will fail until they are provided.'
+  );
+}
+
+// Fixed neutral opener sent to Dify when the candidate has not typed anything
+// yet (first page load) — kicks off the bot's greeting/task-presentation.
+const CHAT_OPENER = 'Hello';
+
 // Normalize base URL so we can safely append paths regardless of trailing slash.
 function upstreamUrl(pathname) {
   const base = (API_BASE_URL || '').replace(/\/+$/, '');
@@ -261,6 +278,101 @@ app.post('/api/log-screening-behavior', (req, res) => {
     })
   );
   return res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/chat/message — server-side proxy to the Dify chat API.
+//
+// Keeps the per-bot Dify app keys server-side (never exposed to the browser),
+// exactly like /api/run and /api/grade keep the execution-service key. Selects
+// the correct key from `stage` (screening vs milestone), forwards a blocking
+// chat request, logs the full raw Dify response server-side for debugging, and
+// returns ONLY { answer, conversation_id } to the client — no usage/token/meta
+// fields, matching the minimal-surface convention used elsewhere.
+// ---------------------------------------------------------------------------
+app.post('/api/chat/message', async (req, res) => {
+  const body = req.body || {};
+
+  // 1. Validate stage; default to "milestone" (frontend's default) if invalid.
+  const stage = body.stage === 'screening' ? 'screening' : 'milestone';
+
+  // 2. Select the per-bot API key.
+  const apiKey =
+    stage === 'screening' ? DIFY_SCREENING_API_KEY : DIFY_MILESTONE_API_KEY;
+
+  // An empty/missing message is a "start" trigger: send the fixed opener so the
+  // bot greets/presents the task without the candidate typing first.
+  const query =
+    typeof body.message === 'string' && body.message.trim().length > 0
+      ? body.message
+      : CHAT_OPENER;
+
+  // Pass conversation_id through as-is; "" tells Dify to start a new conversation.
+  const conversationId =
+    typeof body.conversation_id === 'string' ? body.conversation_id : '';
+
+  // Client-generated per-session identifier, required by Dify as the "user" field.
+  const difyUserId =
+    typeof body.dify_user_id === 'string' ? body.dify_user_id : '';
+
+  try {
+    const difyRes = await fetch(
+      `${(DIFY_API_BASE_URL || '').replace(/\/+$/, '')}/chat-messages`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey || ''}`,
+        },
+        body: JSON.stringify({
+          inputs: {},
+          query,
+          response_mode: 'blocking',
+          conversation_id: conversationId,
+          user: difyUserId,
+        }),
+      }
+    );
+
+    const text = await difyRes.text();
+    let data;
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch (_e) {
+      data = { _raw: text };
+    }
+
+    // 6. Log the FULL raw Dify response server-side only (never to the client).
+    console.log(
+      `[/api/chat/message] stage=${stage} FULL raw Dify response (server-side only): ${JSON.stringify(
+        data
+      )}`
+    );
+
+    // 5. On a non-200 from Dify, return a safe generic error — never the raw
+    // Dify error body or the API key.
+    if (!difyRes.ok) {
+      console.error(
+        `[/api/chat/message] Dify returned ${difyRes.status} for stage=${stage}`
+      );
+      return res.status(502).json({
+        error: true,
+        message: 'The assistant is unavailable right now. Please try again.',
+      });
+    }
+
+    // 4. Return ONLY the minimal surface to the client.
+    return res.json({
+      answer: data.answer ?? '',
+      conversation_id: data.conversation_id ?? '',
+    });
+  } catch (err) {
+    console.error('[/api/chat/message] request to Dify failed:', err);
+    return res.status(502).json({
+      error: true,
+      message: 'Could not reach the assistant. Please try again.',
+    });
+  }
 });
 
 app.listen(PORT, () => {

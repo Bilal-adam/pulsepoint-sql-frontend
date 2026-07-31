@@ -315,6 +315,18 @@ app.post('/api/chat/message', async (req, res) => {
   const difyUserId =
     typeof body.dify_user_id === 'string' ? body.dify_user_id : '';
 
+  // Dify workflow inputs. In screening mode, forward the frontend's ?problem=
+  // letter so the bot discusses the same problem the editor/preview shows,
+  // instead of Dify's own random Problem Choice node. The key name
+  // `problem_choice` MUST match the Dify workflow's input variable name — this
+  // needs to be confirmed on the Dify side before it takes effect there.
+  // Any non-screening stage, or a missing/invalid problem, keeps inputs = {}
+  // exactly as before (zero change for milestone mode).
+  const inputs = {};
+  if (stage === 'screening' && ['A', 'B', 'C', 'D'].includes(body.problem)) {
+    inputs.problem_choice = body.problem;
+  }
+
   try {
     const difyRes = await fetch(
       `${(DIFY_API_BASE_URL || '').replace(/\/+$/, '')}/chat-messages`,
@@ -325,7 +337,7 @@ app.post('/api/chat/message', async (req, res) => {
           Authorization: `Bearer ${apiKey || ''}`,
         },
         body: JSON.stringify({
-          inputs: {},
+          inputs,
           query,
           response_mode: 'blocking',
           conversation_id: conversationId,

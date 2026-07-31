@@ -73,6 +73,24 @@ function getMilestone() {
   return el ? el.value : 'basic';
 }
 
+// Pre-select the dropdown from a `milestone` URL query param on load, so a link
+// like ?milestone=intermediate opens with that milestone already chosen. Only
+// the three exact enum values are honored; anything else (or a missing param)
+// leaves the dropdown at its existing default. This sets the initial value
+// only — getMilestone() still reads the dropdown live at submit time, so manual
+// changes after load are unaffected.
+const VALID_MILESTONES = ['basic', 'intermediate', 'advanced'];
+
+function initMilestoneFromUrl() {
+  const requested = new URLSearchParams(window.location.search).get('milestone');
+  if (!VALID_MILESTONES.includes(requested)) return;
+
+  const el = document.getElementById('milestone-select');
+  if (el) el.value = requested;
+}
+
+initMilestoneFromUrl();
+
 // ---------------------------------------------------------------------------
 // Output rendering helpers
 // ---------------------------------------------------------------------------

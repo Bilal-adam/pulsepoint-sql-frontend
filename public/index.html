@@ -11,7 +11,11 @@
       <h1>PulsePoint SQL Challenge</h1>
       <div class="milestone" id="milestone-controls">
         <label for="milestone-select">Milestone:</label>
-        <select id="milestone-select">
+        <!-- Read-only status display: the milestone is driven by the server
+             (session state via /api/grade) and the ?milestone= URL param, set
+             programmatically by main.js. Disabled so candidates cannot change
+             it manually — grading always uses the server's session milestone. -->
+        <select id="milestone-select" disabled>
           <option value="basic" selected>basic</option>
           <option value="intermediate">intermediate</option>
           <option value="advanced">advanced</option>

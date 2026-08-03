@@ -181,7 +181,7 @@ function computeBehaviorSignal(run_log, page_load_timestamp, sql) {
 // We log the full response server-side and return only { overall, error }.
 // ---------------------------------------------------------------------------
 app.post('/api/grade', async (req, res) => {
-  const { milestone, sql, intermediate_sql, run_log, page_load_timestamp } =
+  const { milestone, sql, intermediate_sql, run_log, page_load_timestamp, conversation_id } =
     req.body || {};
 
   if (typeof sql !== 'string' || milestone === undefined || milestone === null) {
@@ -203,8 +203,16 @@ app.post('/api/grade', async (req, res) => {
     });
   }
 
+  // If this submission belongs to a live chat session, that SESSION's milestone
+  // is authoritative — the editor Submit is now the single grading/advancement
+  // path, so the client-sent `milestone` is only a fallback for direct API
+  // callers (test_grading.py, concurrency_test.py) that pass no conversation_id.
+  const session =
+    typeof conversation_id === 'string' ? conversations.get(conversation_id) : undefined;
+  const effectiveMilestone = session ? session.currentMilestone : milestone;
+
   // Build the upstream payload. Only include intermediate_sql when provided.
-  const payload = { milestone, sql };
+  const payload = { milestone: effectiveMilestone, sql };
   if (typeof intermediate_sql === 'string' && intermediate_sql.length > 0) {
     payload.intermediate_sql = intermediate_sql;
   }
@@ -229,7 +237,7 @@ app.post('/api/grade', async (req, res) => {
     console.log(
       JSON.stringify({
         timestamp: new Date().toISOString(),
-        milestone,
+        milestone: effectiveMilestone,
         num_runs: behavior.num_runs,
         first_run_length: behavior.first_run_length,
         final_length: behavior.final_length,
@@ -247,10 +255,42 @@ app.post('/api/grade', async (req, res) => {
     // BLOCKED_MESSAGE so the real reason never leaves the server.
     const clientError =
       body.overall === 'blocked' ? BLOCKED_MESSAGE : body.error ?? null;
-    return res.json({
+    const response = {
       overall: body.overall ?? null,
       error: clientError,
-    });
+    };
+
+    // When this submission is tied to a chat session, this is the single point
+    // where the milestone advances (on a pass) and where the chat panel gets an
+    // interviewer-style relay of the result — WITHOUT the candidate typing into
+    // chat. `chat_message` and `milestone` are additive fields, present ONLY
+    // when a session was found; direct API callers get the unchanged
+    // { overall, error } shape.
+    if (session) {
+      const oldMilestone = session.currentMilestone;
+
+      if (body.overall === 'pass') {
+        if (session.currentMilestone === 'basic') session.currentMilestone = 'intermediate';
+        else if (session.currentMilestone === 'intermediate') session.currentMilestone = 'advanced';
+      }
+
+      // Keep the session's transcript coherent for future prompt context.
+      session.messages.push({
+        role: 'user',
+        content: `Candidate submitted SQL for the ${oldMilestone} task via the editor.`,
+      });
+
+      const chatMessage = await callClaude(
+        milestoneRespondSystem(oldMilestone, body),
+        session.messages
+      );
+      session.messages.push({ role: 'assistant', content: chatMessage });
+
+      response.chat_message = chatMessage;
+      response.milestone = session.currentMilestone;
+    }
+
+    return res.json(response);
   } catch (err) {
     console.error('[/api/grade] upstream request failed:', err);
     return res.status(502).json({
@@ -588,9 +628,9 @@ Output ONLY a single short line in this exact format, nothing else:
 // External contract to the browser is UNCHANGED:
 //   Request:  { stage, message, conversation_id, dify_user_id, problem? }
 //   Response: { answer, conversation_id }  OR  { error: true, message }
-// Internally this now drives Anthropic directly (no Dify) and, for milestone
-// SQL submissions, reuses the same forwardToUpstream('/grade', ...) call that
-// backs /api/grade — logging the full upstream body server-side only.
+// Internally this drives Anthropic directly (no Dify). This handler is now
+// purely conversational: it never grades. Grading and milestone advancement
+// happen exclusively in /api/grade (driven by the editor's Submit button).
 // ---------------------------------------------------------------------------
 app.post('/api/chat/message', async (req, res) => {
   const body = req.body || {};
@@ -632,63 +672,25 @@ app.post('/api/chat/message', async (req, res) => {
         answer = await callClaude(screeningFollowupSystem(), session.messages);
       }
     } else {
-      // milestone stage
-      // Snapshot the milestone BEFORE any advance this turn (local var — Node runs
-      // this handler synchronously, so no Dify-style before/after timing needed).
+      // milestone stage — purely conversational now. Grading and milestone
+      // advancement happen EXCLUSIVELY via /api/grade (the editor Submit is the
+      // single grading path). This branch never grades, never detects SQL, and
+      // makes exactly two Claude calls per turn: present the current milestone,
+      // and silently log clarifying-question quality.
       const oldMilestone = session.currentMilestone;
 
-      // ALWAYS present the current milestone first.
       const presentText = await callClaude(
         milestonePresentSystem(oldMilestone),
         session.messages
       );
 
-      // Did the candidate submit SQL this turn? (OR-of-contains, matching Dify.)
-      const sqlSubmitted = /select/.test(message) || /SELECT/.test(message);
+      const detectNote = await callClaude(
+        milestoneDetectSystem(oldMilestone, message),
+        session.messages
+      );
+      console.log(`[milestone-clarifying-question] ${detectNote}`);
 
-      if (sqlSubmitted) {
-        // Reuse the shared grading helper directly (same process — not the
-        // public /api/grade route).
-        const { body: gradeBody } = await forwardToUpstream('/grade', {
-          milestone: oldMilestone,
-          sql: message,
-        });
-
-        // Log the FULL upstream response server-side only (answer-key detail).
-        console.log(
-          `[/api/chat/message] FULL upstream response (server-side only): ${JSON.stringify(
-            gradeBody
-          )}`
-        );
-
-        // Advance the milestone on a pass (advanced is terminal).
-        if (gradeBody.overall === 'pass') {
-          if (session.currentMilestone === 'basic') {
-            session.currentMilestone = 'intermediate';
-          } else if (session.currentMilestone === 'intermediate') {
-            session.currentMilestone = 'advanced';
-          }
-        }
-
-        // Relay the grading result (no presentText passthrough on this branch).
-        answer = await callClaude(
-          milestoneRespondSystem(oldMilestone, gradeBody),
-          session.messages
-        );
-      } else {
-        // No SQL this turn: silently log clarifying-question quality...
-        const detectNote = await callClaude(
-          milestoneDetectSystem(oldMilestone, message),
-          session.messages
-        );
-        console.log(`[milestone-clarifying-question] ${detectNote}`);
-
-        // ...then relay the presented-milestone text essentially as-is.
-        answer = await callClaude(
-          milestoneRespondSystem(oldMilestone, {}, presentText),
-          session.messages
-        );
-      }
+      answer = presentText;
     }
 
     // Record the assistant turn and return the minimal client surface.

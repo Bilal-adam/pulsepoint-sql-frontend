@@ -66,8 +66,10 @@ function getSql() {
   return editor.state.doc.toString();
 }
 
-// Current milestone from the dropdown, read at call time (not cached) so the
-// latest selection is used. Falls back to "basic" if the element is missing.
+// Current milestone shown in the (now read-only) status display. The server
+// derives the AUTHORITATIVE milestone from the chat session when grading, so
+// this value is only sent as a fallback for session-less calls and is otherwise
+// for display/debug. Read at call time; falls back to "basic" if absent.
 function getMilestone() {
   const el = document.getElementById('milestone-select');
   return el ? el.value : 'basic';
@@ -378,6 +380,10 @@ async function handleSubmit() {
         sql: getSql(),
         run_log: runLog,
         page_load_timestamp: pageLoadTimestamp,
+        // Tie this submission to the chat session so the server can drive the
+        // conversational relay + milestone advancement from the single grading
+        // path. Empty string when the chat hasn't started yet (no session).
+        conversation_id: chatConversationId,
       }),
     });
     const data = await res.json();
@@ -389,6 +395,17 @@ async function handleSubmit() {
     } else {
       // pass / fail / pass_with_warning -> banner, unchanged.
       renderBanner(data.overall);
+    }
+
+    // Server-driven side effects, present only when a chat session was attached:
+    // (a) show the interviewer's relay in the chat panel with no candidate typing,
+    // (b) reflect any milestone advancement in the read-only status display.
+    if (typeof data.chat_message === 'string' && data.chat_message) {
+      appendChatMessage(data.chat_message, 'bot');
+    }
+    if (typeof data.milestone === 'string' && data.milestone) {
+      const milestoneEl = document.getElementById('milestone-select');
+      if (milestoneEl) milestoneEl.value = data.milestone;
     }
   } catch (err) {
     renderMessage('Submission error: could not reach the server.', 'error');

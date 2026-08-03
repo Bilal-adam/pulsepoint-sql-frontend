@@ -36,6 +36,16 @@ async function chat(payload) {
   return { status: res.status, data };
 }
 
+async function grade(payload) {
+  const res = await fetch(`${BASE}/api/grade`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  return { status: res.status, data };
+}
+
 async function debug(id) {
   const res = await fetch(`${BASE}/api/chat/_debug/${id}`);
   return res.json();
@@ -95,39 +105,60 @@ async function main() {
   check('absent problem -> random valid A-D fallback', ['A', 'B', 'C', 'D'].includes(dbg3b.problemChoice), dbg3b.problemChoice);
 
   // -------------------------------------------------------------------------
-  // Test 4: Milestone "read old milestone BEFORE update" logic.
-  //         (Regression check for the Dify snapshot-variable timing issue this
-  //          migration replaced with a plain local `oldMilestone`.)
+  // Test 4: Editor Submit (/api/grade) is the SINGLE grading + advancement
+  //         path, session milestone OVERRIDES the client-sent value, and the
+  //         chat panel gets a server-driven relay. Chat itself never grades.
   // -------------------------------------------------------------------------
-  console.log('\nTest 4: milestone read-old-before-update (basic -> pass -> intermediate)');
+  console.log('\nTest 4: /api/grade session-driven grading + advancement');
+
+  // 4.1 Start a milestone chat session (empty message) -> session at "basic".
   const m1 = await chat({ stage: 'milestone', message: '', conversation_id: '', dify_user_id: 'u-test-4' });
-  console.log('  turn 1 (present basic) response:', JSON.stringify(m1.data));
+  console.log('  4.1 chat turn 1 (present basic):', JSON.stringify(m1.data));
   const mId = m1.data.conversation_id;
   const dbgM1 = await debug(mId);
-  check('new milestone session starts at "basic"', dbgM1.currentMilestone === 'basic', dbgM1.currentMilestone);
+  check('4.1 new milestone session starts at "basic"', dbgM1.currentMilestone === 'basic', dbgM1.currentMilestone);
+  const msgsBeforeGrade = dbgM1.messages.length; // expect 2 (user Hello + assistant present)
 
-  const correctBasic =
-    'SELECT user_id, COUNT(DISTINCT day) AS num_days_active, MIN(day) AS first_seen_date, MAX(day) AS last_seen_date FROM vendor_table3_raw WHERE is_internal = FALSE GROUP BY user_id ORDER BY user_id;';
-  const m2 = await chat({ stage: 'milestone', message: correctBasic, conversation_id: mId, dify_user_id: 'u-test-4' });
-  console.log('  turn 2 (submit correct basic SQL) response:', JSON.stringify(m2.data));
+  // 4.2 Grade a passing query via /api/grade with a DELIBERATELY WRONG client
+  // `milestone` — the session's "basic" must win. (Mock upstream passes iff the
+  // SQL contains the word "correct".)
+  const passingSql = "SELECT user_id AS correct_col FROM vendor_table3_raw WHERE is_internal = false GROUP BY user_id";
+  const g1 = await grade({ conversation_id: mId, milestone: 'wrong-on-purpose', sql: passingSql });
+  console.log('  4.2 grade (client milestone="wrong-on-purpose"):', JSON.stringify(g1.data));
+  // Regression proof: the relay encodes before=basic (session value used), NOT
+  // "wrong-on-purpose"; and overall=pass came back for the session's basic task.
+  check('4.2 session milestone OVERRODE client value (relay used before=basic)', /before=basic/.test(g1.data.chat_message || ''), g1.data.chat_message);
+  check('4.2 overall=pass on session milestone', g1.data.overall === 'pass', String(g1.data.overall));
+
+  // 4.3 Response carries the additive fields.
+  check('4.3 chat_message present (non-empty string)', typeof g1.data.chat_message === 'string' && g1.data.chat_message.length > 0);
+  check('4.3 response milestone advanced to "intermediate"', g1.data.milestone === 'intermediate', String(g1.data.milestone));
+
+  // 4.4 Session advanced + transcript grew by exactly 2 (synthetic user note + relay).
   const dbgM2 = await debug(mId);
-  // The mock respond-answer encodes the milestone value the handler READ this
-  // turn — it must be "basic" (the value BEFORE the update), proving the snapshot.
-  check('respond used oldMilestone=basic (read BEFORE update)', /before=basic/.test(m2.data.answer), m2.data.answer);
-  check('grade reported overall=pass', /overall=pass/.test(m2.data.answer), m2.data.answer);
-  check('session milestone ADVANCED to intermediate after pass', dbgM2.currentMilestone === 'intermediate', dbgM2.currentMilestone);
+  check('4.4 session.currentMilestone === "intermediate"', dbgM2.currentMilestone === 'intermediate', dbgM2.currentMilestone);
+  check('4.4 session.messages grew by 2', dbgM2.messages.length === msgsBeforeGrade + 2, `${msgsBeforeGrade} -> ${dbgM2.messages.length}`);
 
-  // Confirm the next empty turn now presents INTERMEDIATE, not basic again.
+  // 4.5 Next chat turn now presents the INTERMEDIATE task (chat reflects new state).
   const m3 = await chat({ stage: 'milestone', message: '', conversation_id: mId, dify_user_id: 'u-test-4' });
-  console.log('  turn 3 (present next milestone) response:', JSON.stringify(m3.data));
-  check('next turn presents intermediate milestone', /milestone=intermediate/.test(m3.data.answer), m3.data.answer);
+  console.log('  4.5 chat turn (present next milestone):', JSON.stringify(m3.data));
+  check('4.5 chat presents intermediate milestone', /milestone=intermediate/.test(m3.data.answer), m3.data.answer);
 
-  // A non-pass submission must NOT advance the milestone (blocked example).
-  const m4 = await chat({ stage: 'milestone', message: 'DROP TABLE vendor_table3_raw; SELECT 1;', conversation_id: mId, dify_user_id: 'u-test-4' });
-  console.log('  turn 4 (blocked SQL) response:', JSON.stringify(m4.data));
-  const dbgM4 = await debug(mId);
-  check('blocked submission did NOT advance milestone', dbgM4.currentMilestone === 'intermediate', dbgM4.currentMilestone);
-  check('respond used oldMilestone=intermediate + overall=blocked', /before=intermediate/.test(m4.data.answer) && /overall=blocked/.test(m4.data.answer), m4.data.answer);
+  // 4.6 A non-pass grade must NOT advance the milestone.
+  const g2 = await grade({ conversation_id: mId, milestone: 'intermediate', sql: 'DROP TABLE vendor_table3_raw WHERE 1=1' });
+  console.log('  4.6 grade (non-pass DROP):', JSON.stringify(g2.data));
+  const dbgM3 = await debug(mId);
+  check('4.6 non-pass did NOT advance milestone (stays intermediate)', dbgM3.currentMilestone === 'intermediate', dbgM3.currentMilestone);
+
+  // 4.7 Backward-compat: /api/grade with NO conversation_id (direct API caller,
+  // as test_grading.py / concurrency_test.py use it) returns the ORIGINAL shape
+  // { overall, error } only — no chat_message / milestone keys.
+  const g3 = await grade({ milestone: 'basic', sql: passingSql });
+  console.log('  4.7 grade (no conversation_id):', JSON.stringify(g3.data));
+  const g3keys = Object.keys(g3.data).sort();
+  check('4.7 direct call shape is exactly { error, overall }', JSON.stringify(g3keys) === JSON.stringify(['error', 'overall']), JSON.stringify(g3keys));
+  check('4.7 no chat_message key on session-less call', !('chat_message' in g3.data));
+  check('4.7 no milestone key on session-less call', !('milestone' in g3.data));
 
   // -------------------------------------------------------------------------
   // Test 5: Response shape matches { answer, conversation_id } exactly.

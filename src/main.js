@@ -514,6 +514,9 @@ async function sendChatMessage(message, optimistic) {
         message,
         conversation_id: chatConversationId,
         dify_user_id: difyUserId,
+        // Screening mode forwards the page's chosen problem letter so the bot
+        // presents the same problem the editor/preview shows; null otherwise.
+        problem: CHAT_STAGE === 'screening' ? PROBLEM_LETTER : null,
       }),
     });
     const data = await res.json();

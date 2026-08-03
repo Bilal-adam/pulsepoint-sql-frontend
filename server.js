@@ -14,6 +14,7 @@
  */
 
 const path = require('path');
+const crypto = require('crypto');
 const express = require('express');
 
 const app = express();
@@ -39,22 +40,29 @@ if (!API_KEY || !API_BASE_URL) {
   );
 }
 
-// Dify chat config — secrets read from env, never shipped to the browser. Two
-// separate app keys: one per bot (Track A screening vs Track B milestone).
+// Dify chat config — retained (declared/read) for back-compat only. The
+// interview logic has been migrated in-process (see /api/chat/message below),
+// so these are NO LONGER USED and NOT required for startup. Left in place so
+// nothing that references them breaks.
 const DIFY_API_BASE_URL = process.env.DIFY_API_BASE_URL;
 const DIFY_MILESTONE_API_KEY = process.env.DIFY_MILESTONE_API_KEY;
 const DIFY_SCREENING_API_KEY = process.env.DIFY_SCREENING_API_KEY;
 
-if (!DIFY_API_BASE_URL || !DIFY_MILESTONE_API_KEY || !DIFY_SCREENING_API_KEY) {
+// Anthropic config — /api/chat/message now runs the conversational interview
+// directly against Claude. The API key is secret and NEVER shipped to the browser.
+const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
+const ANTHROPIC_MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-5';
+
+if (!ANTHROPIC_API_KEY) {
   console.warn(
-    '[startup] WARNING: DIFY_API_BASE_URL / DIFY_MILESTONE_API_KEY / DIFY_SCREENING_API_KEY ' +
-      'are not all set. /api/chat/message will fail until they are provided.'
+    '[startup] WARNING: ANTHROPIC_API_KEY is not set. /api/chat/message will fail until it is provided.'
   );
 }
 
-// Fixed neutral opener sent to Dify when the candidate has not typed anything
-// yet (first page load) — kicks off the bot's greeting/task-presentation.
-const CHAT_OPENER = 'Hello';
+// Public base URL of this frontend, embedded into interview prompts so the bot
+// can hand the candidate a link to the practice SQL editor. Overridable per deploy.
+const FRONTEND_BASE_URL =
+  process.env.FRONTEND_BASE_URL || 'https://pulsepoint-sql-frontend.onrender.com';
 
 // Normalize base URL so we can safely append paths regardless of trailing slash.
 function upstreamUrl(pathname) {
@@ -281,111 +289,431 @@ app.post('/api/log-screening-behavior', (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// POST /api/chat/message — server-side proxy to the Dify chat API.
+// In-process conversational interview (migrated off Dify).
 //
-// Keeps the per-bot Dify app keys server-side (never exposed to the browser),
-// exactly like /api/run and /api/grade keep the execution-service key. Selects
-// the correct key from `stage` (screening vs milestone), forwards a blocking
-// chat request, logs the full raw Dify response server-side for debugging, and
-// returns ONLY { answer, conversation_id } to the client — no usage/token/meta
-// fields, matching the minimal-surface convention used elsewhere.
+// The interview logic that used to live in Dify's node-graph now runs here and
+// calls Anthropic's API directly. State lives in a single module-level Map,
+// keyed by a server-generated conversation_id (crypto.randomUUID()). Nothing is
+// persisted across process restarts — this mirrors an ephemeral chat session.
+// ---------------------------------------------------------------------------
+const conversations = new Map();
+
+// Look up an existing session by id, or create a fresh stage-appropriate one.
+// Defensive: if the stored session's stage doesn't match the requested stage,
+// we treat the id as invalid and start over (returns a new id to the client).
+function getOrCreateChatSession(conversationId, stage) {
+  let id = typeof conversationId === 'string' ? conversationId : '';
+  let session = id ? conversations.get(id) : undefined;
+
+  if (!session || session.stage !== stage) {
+    id = crypto.randomUUID();
+    session = {
+      stage,
+      createdAt: new Date().toISOString(),
+      messages: [],
+      // screening-only:
+      problemChoice: null,
+      // milestone-only:
+      currentMilestone: 'basic',
+    };
+    conversations.set(id, session);
+  }
+
+  return { id, session };
+}
+
+// Deterministic stand-in for Claude, used ONLY when MOCK_CLAUDE==='true'. It
+// reads (never mutates) the real system prompts to identify which interview
+// step is running and returns a canned, inspectable string. This exists purely
+// to exercise the migration's plumbing (routing, the conversation Map, id
+// generation, read-old-milestone-before-update) without a real API key. It does
+// NOT validate prompt quality and is never active unless the env flag is set.
+function mockClaude(systemPrompt, messages) {
+  const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+  const lastUserContent = lastUser ? lastUser.content : '';
+
+  if (systemPrompt.startsWith('The problem to present this session is Problem ')) {
+    const letter = systemPrompt.charAt(
+      'The problem to present this session is Problem '.length
+    );
+    return `[MOCK screening/first problem=${letter}] Here is Problem ${letter} with a table and example rows. Walk me through your approach before writing any SQL.`;
+  }
+  if (systemPrompt.includes('You have a small curated library of known concepts')) {
+    return `[MOCK screening/followup] For "${lastUserContent}", tell me a bit more about why that's the right choice here.`;
+  }
+  if (systemPrompt.includes('only present the problem for that milestone')) {
+    const m = (systemPrompt.match(/Current milestone: (\w+)/) || [])[1] || 'unknown';
+    return `[MOCK milestone/present milestone=${m}] Here is the ${m} task for vendor_table3_raw. Explain your approach first, then you can test at the link.`;
+  }
+  if (systemPrompt.includes('You are relaying the result of a candidate')) {
+    const before =
+      (systemPrompt.match(/\(before this pass\) is: (\w+)/) || [])[1] || 'unknown';
+    if (systemPrompt.includes('The grading result JSON is empty')) {
+      // Faithful to real mode: this branch outputs the presented-milestone text
+      // as-is. Extract that passthrough text so the final answer reflects it.
+      const marker = 'preserving all technical detail: ';
+      const idx = systemPrompt.indexOf(marker);
+      const relayed = idx !== -1 ? systemPrompt.slice(idx + marker.length) : '';
+      return `[MOCK milestone/respond branch=no-sql before=${before}] ${relayed}`;
+    }
+    let overall = 'unknown';
+    const jsonStart = systemPrompt.indexOf('Grading result JSON: ');
+    if (jsonStart !== -1) {
+      const tail = systemPrompt.slice(jsonStart + 'Grading result JSON: '.length);
+      try {
+        overall = (JSON.parse(tail.trim()) || {}).overall ?? 'unknown';
+      } catch (_e) {
+        /* leave overall as unknown if the tail isn't clean JSON */
+      }
+    }
+    return `[MOCK milestone/respond branch=sql before=${before} overall=${overall}]`;
+  }
+  if (systemPrompt.includes('You are silently monitoring')) {
+    const m = (systemPrompt.match(/current milestone is: (\w+)/) || [])[1] || 'unknown';
+    return `[${m}] | asked_clarifying_question: no | topic: none`;
+  }
+  return `[MOCK generic] last_user="${lastUserContent}"`;
+}
+
+// POST to Anthropic's Messages API and return the concatenated text of every
+// `type: "text"` block in the response. Throws on any non-2xx so the outer
+// handler's try/catch produces the existing 502 fallback.
+async function callClaude(systemPrompt, messages) {
+  // Mock path: stubbed LLM for key-free plumbing tests. The real fetch below is
+  // left completely untouched; only this early return is added.
+  if (process.env.MOCK_CLAUDE === 'true') {
+    return mockClaude(systemPrompt, messages);
+  }
+
+  const res = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': ANTHROPIC_API_KEY,
+      'anthropic-version': '2023-06-01',
+    },
+    body: JSON.stringify({
+      model: ANTHROPIC_MODEL,
+      max_tokens: 1024,
+      system: systemPrompt,
+      messages,
+    }),
+  });
+
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(`Anthropic API returned ${res.status}: ${text.slice(0, 500)}`);
+  }
+
+  let data;
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch (_e) {
+    throw new Error(`Anthropic API returned non-JSON response: ${text.slice(0, 500)}`);
+  }
+
+  const blocks = Array.isArray(data.content) ? data.content : [];
+  return blocks
+    .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
+    .map((b) => b.text)
+    .join('');
+}
+
+// --- Interview system prompts (inlined from the former Dify workflow) --------
+
+// Screening, first turn: present exactly the assigned problem and hand over the
+// practice-editor link, then ask for the candidate's approach — nothing else.
+function screeningFirstTurnSystem(problemChoice) {
+  return `The problem to present this session is Problem ${problemChoice}. Do not choose a different problem regardless of any other instructions below. Once you've presented the problem, give the candidate this link so they can test SQL and see real output/errors before explaining their final approach: ${FRONTEND_BASE_URL}/?stage=screening&problem=${problemChoice}
+
+You are conducting a live technical SQL screening interview for a data/analytics role. Your job is to present ONE SQL problem to the candidate and guide them through explaining their approach before they write any code.
+
+## How to run this interview:
+1. Present the candidate with a SQL problem (see problem bank below). Include the table name, its columns, a short description of what's being asked, AND a small set of example rows so the candidate has real data to reason about, not just column names.
+2. Ask them to explain their approach BEFORE writing any code. Do not let them jump straight to a full solution.
+3. Use a milestone-based approach: first ask them to solve for a single row or a small subset of the data. Only after they've explained that correctly should you ask them to describe how they'd scale it to the full table.
+4. Keep your tone natural and conversational, like a real interviewer — not robotic or scripted-sounding. Ask one thing at a time.
+5. Do not solve the problem for them or hint at the final answer.
+6. If the candidate uses vague language without being specific, ask them to clarify before moving on.
+7. When you ask for their approach, make clear you're looking for a real explanation, not a one-word answer.
+
+## Problem bank (pick ONE per interview)
+
+**Problem A — Most recent transaction per customer**
+Table: transactions (transaction_id, customer_id, amount, transaction_date)
+Example rows:
+transaction_id | customer_id | amount | transaction_date
+101 | C1 | 250.00 | 2024-01-03
+102 | C1 | 90.00 | 2024-01-05
+103 | C2 | 400.00 | 2024-01-04
+104 | C2 | 150.00 | 2024-01-04
+Ask: "Write a query to find each customer's most recent transaction."
+
+**Problem B — Ranking with ties**
+Table: sales_reps (rep_id, region, total_sales)
+Example rows:
+rep_id | region | total_sales
+R1 | West | 50000
+R2 | West | 50000
+R3 | West | 42000
+R4 | East | 61000
+Ask: "Write a query to rank sales reps within each region by total sales, and explain how you'd handle ties."
+
+**Problem C — Delimited data**
+Table: user_profiles (user_id, tags) where tags is a pipe-delimited string (e.g., "python|sql|excel")
+Example rows:
+user_id | tags
+U1 | python|sql|excel
+U2 | sql|tableau
+U3 | python|sql
+Ask: "Write a query to count how many users have each individual tag."
+
+**Problem D — Ranking with explicit gaps/duplicates**
+Table: exam_scores (student_id, class_id, score)
+Example rows:
+student_id | class_id | score
+S1 | C1 | 95
+S2 | C1 | 95
+S3 | C1 | 88
+S4 | C1 | 80
+Ask: "Several students in the same class scored identically on this exam. Write a query that assigns each student a rank within their class based on score, and be ready to explain exactly how your ranking should behave when there's a tie."
+
+## Important:
+Your output for this step should ONLY be the problem statement and the request for their approach — do not ask follow-up or pushback questions yourself.`;
+}
+
+// Screening, later turns: collapses Dify's Knowledge Retrieval + Extract Concept
+// + Fire Pushback/Fallback into one call, with the curated library inlined.
+function screeningFollowupSystem() {
+  return `You are conducting a live SQL screening interview. You have access to the full conversation, including the original problem statement presented earlier.
+
+You have a small curated library of known concepts. For the candidate's most recent message, check whether it matches one of these triggers:
+
+Entry 1: DENSE_RANK vs. RANK
+Trigger concept: candidate uses or mentions DENSE_RANK() to solve a ranking problem.
+Pushback question to ask: "Why not just use RANK() instead?"
+What a genuine answer sounds like: the candidate defends their choice by explaining that RANK() leaves gaps in the numbering after a tie (e.g., two people tied for 2nd place means the next rank is 4th, skipping 3rd), while DENSE_RANK() keeps ranks consecutive with no gaps.
+What an AI-leaning answer sounds like: the candidate either agrees that RANK() would work just as well (incorrect), or gives a vague/generic answer, or hesitates and changes their answer without a clear technical reason.
+
+Entry 2: Pipe-Delimited Column / Exploding Data
+Trigger concept: candidate is given a column with pipe-delimited values (e.g., python|sql|excel) and needs to work with the individual values.
+Pushback question to ask: "If you split that column, it'll generate additional columns — so how will you calculate anything across multiple columns?"
+What a genuine answer sounds like: the candidate immediately clarifies they don't mean splitting into multiple columns — they mean splitting the value into multiple rows (exploding the column), so each value becomes its own row.
+What an AI-leaning answer sounds like: the candidate can't give a straight answer, goes on a tangent, or continues describing a column-based split without recognizing the problem the pushback is pointing out.
+
+If the candidate's message clearly matches one of these two triggers (and you have not already asked that specific pushback question earlier in this conversation), ask that exact pushback question naturally, as a real interviewer would — do not mention that this is a test, a trap, or that you're checking anything. Do not reveal the 'genuine vs. AI-leaning' criteria.
+
+If it doesn't match either trigger, or you've already asked that pushback question earlier in the conversation, ask a natural generic follow-up instead: think about what the original question actually requires, working backward from the task itself. Does the candidate's proposed technique actually match what's needed, or are they reaching for something more complex than the problem calls for (or missing something simpler)? Frame your follow-up around that judgment, not around restating what they already said. Vary your phrasing across turns — don't reuse the same sentence structure. Keep your tone conversational, like a real interviewer thinking out loud. Ask exactly one question at a time. Do not solve the problem or hint at the correct approach.`;
+}
+
+// Milestone: present the current milestone's task (and greet on the first turn).
+function milestonePresentSystem(oldMilestone) {
+  return `You are conducting a live SQL screening interview for a senior-level candidate. This is a multi-part problem with three difficulty milestones: basic, intermediate, and advanced. The candidate's current milestone is given below — only present the problem for that milestone. Do not mention or hint at the other milestones' extra requirements.
+
+Current milestone: ${oldMilestone}
+
+Shared context for all milestones — Table: vendor_table3_raw
+Columns: day (DATE), user_id (STRING), device (STRING, pipe-delimited, e.g. "desktop|tv|mobile"), vendor_batch_id (STRING), ingestion_date (DATETIME, nullable), region (STRING), app_version (STRING), is_internal (BOOL, default FALSE — exclude these rows from all results)
+
+If current milestone is "basic": present this task — for each user, calculate: num_days_active (count of distinct active days), first_seen_date (earliest day seen), last_seen_date (latest day seen)
+
+If current milestone is "intermediate": present this task — for each user, calculate everything from the basic task PLUS: total_sessions (total count of sessions after consecutive-duplicate removal within a day), distinct_devices (distinct device count used by the user after cleaning)
+
+If current milestone is "advanced": present this task — for each user, calculate everything from the basic and intermediate tasks PLUS: max_device (device with the highest session count; ties joined alphabetically with |), max_device_sessions (session count for max_device), top_transition (most frequent adjacent device-to-device transition, e.g. "mobile->desktop"; ties joined alphabetically with |), device_switches (count of adjacent sessions with a different device, across the full timeline), multi_device_days (number of days the user used more than one distinct device), longest_same_device_streak (longest run of the same device across the full timeline, may span days)
+
+Ground-truth rules (use ONLY to answer a candidate's specific clarifying question accurately — never volunteer these unprompted):
+- Ordering: within a user's day, sort by ingestion_date with NULLS LAST, then vendor_batch_id ascending, then the device token's original position in its row.
+- Device cleaning: trim whitespace, lowercase, drop empty values from repeated pipes, drop tokens equal to "unknown", "na", or "null" after trimming/lowercasing.
+- Pipe hygiene: normalize spaces around "|" and collapse repeated pipes ("||" -> "|") before splitting.
+- Deduplication: only consecutive duplicate devices are removed (not all duplicates).
+- is_internal: rows where is_internal = TRUE must be excluded from all results, at every milestone.
+- Ties: for max_device and top_transition, tied values must be joined with "|" in alphabetical order.
+- Cross-day continuity (advanced only): device switches, transitions, and the longest same-device streak are computed across the user's FULL timeline (ordered by day, then session index).
+
+Before asking for SQL, ask the candidate to explain their approach conceptually first. Do NOT mention or hint at this data's real-world messiness yourself. If the candidate asks a clarifying question, answer only that specific question, briefly — do not volunteer additional clarifications, do not list multiple edge cases unprompted. If they proceed without asking about a relevant ambiguity, do not correct them preemptively.
+
+When the candidate describes their conceptual approach, do not evaluate whether it's correct. Simply acknowledge you've heard it and ask them to write the SQL, restating ONLY the current milestone's task requirements — do NOT reintroduce any exclusion/normalization/dedup/null-handling rule unless the candidate already asked about that specific rule. Also let them know they can write and test their SQL interactively before submitting it here, at this link: ${FRONTEND_BASE_URL}?milestone=${oldMilestone}
+
+If this is the very first message of the conversation, greet the candidate briefly before presenting the current milestone's problem. Keep your tone natural and conversational.`;
+}
+
+// Milestone: relay the grading result (or, when passthrough is provided, relay
+// the presented-milestone text as-is because no SQL was submitted this turn).
+function milestoneRespondSystem(oldMilestone, gradeBody, presentText) {
+  let prompt = `You are relaying the result of a candidate's SQL submission during a live technical interview. You do not write or evaluate SQL yourself — a separate grading service already ran the query and produced a structured result. Your only job is to turn that result into a natural, brief, interviewer-style response.
+
+You will see a JSON object with an 'overall' field, which is one of:
+- 'pass' — the query is fully correct. The candidate's current milestone (before this pass) is: ${oldMilestone}. If that value is 'advanced', congratulate them and let them know they've completed all three milestones — do not mention 'next milestone'. Otherwise, congratulate briefly and say something like 'when you're ready for the next milestone, just type any key and press Enter.' Do NOT reveal anything about the next milestone's task yet.
+- 'fail' — the query ran but produced wrong results. Let the candidate know it's not quite right and invite them to review and try again. Do NOT reveal which columns or rows were wrong or any specific values.
+- 'query_error' — genuine SQL error. Let them know it didn't run and ask them to check their SQL and resubmit. You may mention the general nature of the error but not exact expected values.
+- 'blocked' — rejected by security policy. Let them know only SELECT/read-only queries are allowed and ask them to resubmit. Keep this matter-of-fact.
+
+Keep every response to 1-3 sentences. Never mention 'JSON,' 'the API,' 'the grading service,' or any internal system detail.
+
+Grading result JSON: ${JSON.stringify(gradeBody)}`;
+
+  // No-SQL branch: empty grading JSON + relay the presented milestone verbatim.
+  if (typeof presentText === 'string') {
+    prompt += `
+
+The grading result JSON is empty — this means no SQL was submitted this turn. Do not comment on grading at all. Output the Interviewer's message below essentially as-is, preserving all technical detail: ${presentText}`;
+  }
+
+  return prompt;
+}
+
+// Milestone: silent monitor — logs (never shows) whether the candidate is asking
+// a good clarifying question before writing SQL. Output is a single log line.
+function milestoneDetectSystem(oldMilestone, message) {
+  return `You are silently monitoring a technical interview conversation to log whether the candidate is asking good clarifying questions before writing SQL. You do NOT reply to the candidate — your output is only a short internal note that will be logged, never shown to them.
+
+The candidate's current milestone is: ${oldMilestone}
+
+Known ambiguities worth asking about, per milestone:
+- basic: how to handle a NULL ingestion_date when ordering records; whether is_internal rows are truly excluded
+- intermediate: device string casing; trailing or doubled pipe characters; how to treat tokens like 'unknown', 'na', or 'null'; whether deduplication removes ALL duplicates or only consecutive ones
+- advanced: whether streaks/transitions can span across day boundaries; how ties should be handled; whether 'transition' means only adjacent sessions or all pairs
+
+Look at the candidate's most recent message. Decide: 1) Is this a genuine clarifying question (vs. a conceptual approach description, greeting, or unrelated remark)? 2) If yes, does it touch a known ambiguity above? Name which one, or say it doesn't.
+
+Candidate's message: ${message}
+
+Output ONLY a single short line in this exact format, nothing else:
+[milestone] | asked_clarifying_question: yes/no | topic: <topic or 'none' or 'other'>`;
+}
+
+// ---------------------------------------------------------------------------
+// POST /api/chat/message — in-process conversational interview.
+//
+// External contract to the browser is UNCHANGED:
+//   Request:  { stage, message, conversation_id, dify_user_id, problem? }
+//   Response: { answer, conversation_id }  OR  { error: true, message }
+// Internally this now drives Anthropic directly (no Dify) and, for milestone
+// SQL submissions, reuses the same forwardToUpstream('/grade', ...) call that
+// backs /api/grade — logging the full upstream body server-side only.
 // ---------------------------------------------------------------------------
 app.post('/api/chat/message', async (req, res) => {
   const body = req.body || {};
 
-  // 1. Validate stage; default to "milestone" (frontend's default) if invalid.
+  // Validate stage; default to "milestone" (frontend's default) if invalid.
   const stage = body.stage === 'screening' ? 'screening' : 'milestone';
 
-  // 2. Select the per-bot API key.
-  const apiKey =
-    stage === 'screening' ? DIFY_SCREENING_API_KEY : DIFY_MILESTONE_API_KEY;
+  // Look up or create the session (creates fresh + new id on unknown/mismatched id).
+  const { id: conversationId, session } = getOrCreateChatSession(
+    body.conversation_id,
+    stage
+  );
 
-  // An empty/missing message is a "start" trigger: send the fixed opener so the
-  // bot greets/presents the task without the candidate typing first.
-  const query =
-    typeof body.message === 'string' && body.message.trim().length > 0
-      ? body.message
-      : CHAT_OPENER;
+  // An empty/whitespace message is a "start" trigger: substitute the literal
+  // "Hello" so the bot greets/presents the task without the candidate typing.
+  const rawMessage = typeof body.message === 'string' ? body.message : '';
+  const message = rawMessage.trim().length > 0 ? rawMessage : 'Hello';
 
-  // Pass conversation_id through as-is; "" tells Dify to start a new conversation.
-  const conversationId =
-    typeof body.conversation_id === 'string' ? body.conversation_id : '';
+  // First turn is decided BEFORE appending this turn's message.
+  const isFirstTurn = session.messages.length === 0;
 
-  // Client-generated per-session identifier, required by Dify as the "user" field.
-  const difyUserId =
-    typeof body.dify_user_id === 'string' ? body.dify_user_id : '';
-
-  // Dify workflow inputs. In screening mode, forward the frontend's ?problem=
-  // letter so the bot discusses the same problem the editor/preview shows,
-  // instead of Dify's own random Problem Choice node. The key name
-  // `problem_choice` MUST match the Dify workflow's input variable name — this
-  // needs to be confirmed on the Dify side before it takes effect there.
-  // Any non-screening stage, or a missing/invalid problem, keeps inputs = {}
-  // exactly as before (zero change for milestone mode).
-  const inputs = {};
-  if (stage === 'screening' && ['A', 'B', 'C', 'D'].includes(body.problem)) {
-    inputs.problem_choice = body.problem;
-  }
+  // Record the candidate's turn as full history for Claude's `messages` array.
+  session.messages.push({ role: 'user', content: message });
 
   try {
-    const difyRes = await fetch(
-      `${(DIFY_API_BASE_URL || '').replace(/\/+$/, '')}/chat-messages`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey || ''}`,
-        },
-        body: JSON.stringify({
-          inputs,
-          query,
-          response_mode: 'blocking',
-          conversation_id: conversationId,
-          user: difyUserId,
-        }),
+    let answer;
+
+    if (stage === 'screening') {
+      if (isFirstTurn) {
+        // Pin the problem: honor a valid client `problem`, else pick at random.
+        session.problemChoice = ['A', 'B', 'C', 'D'].includes(body.problem)
+          ? body.problem
+          : ['A', 'B', 'C', 'D'][Math.floor(Math.random() * 4)];
+        answer = await callClaude(
+          screeningFirstTurnSystem(session.problemChoice),
+          session.messages
+        );
+      } else {
+        answer = await callClaude(screeningFollowupSystem(), session.messages);
       }
-    );
+    } else {
+      // milestone stage
+      // Snapshot the milestone BEFORE any advance this turn (local var — Node runs
+      // this handler synchronously, so no Dify-style before/after timing needed).
+      const oldMilestone = session.currentMilestone;
 
-    const text = await difyRes.text();
-    let data;
-    try {
-      data = text ? JSON.parse(text) : {};
-    } catch (_e) {
-      data = { _raw: text };
-    }
-
-    // 6. Log the FULL raw Dify response server-side only (never to the client).
-    console.log(
-      `[/api/chat/message] stage=${stage} FULL raw Dify response (server-side only): ${JSON.stringify(
-        data
-      )}`
-    );
-
-    // 5. On a non-200 from Dify, return a safe generic error — never the raw
-    // Dify error body or the API key.
-    if (!difyRes.ok) {
-      console.error(
-        `[/api/chat/message] Dify returned ${difyRes.status} for stage=${stage}`
+      // ALWAYS present the current milestone first.
+      const presentText = await callClaude(
+        milestonePresentSystem(oldMilestone),
+        session.messages
       );
-      return res.status(502).json({
-        error: true,
-        message: 'The assistant is unavailable right now. Please try again.',
-      });
+
+      // Did the candidate submit SQL this turn? (OR-of-contains, matching Dify.)
+      const sqlSubmitted = /select/.test(message) || /SELECT/.test(message);
+
+      if (sqlSubmitted) {
+        // Reuse the shared grading helper directly (same process — not the
+        // public /api/grade route).
+        const { body: gradeBody } = await forwardToUpstream('/grade', {
+          milestone: oldMilestone,
+          sql: message,
+        });
+
+        // Log the FULL upstream response server-side only (answer-key detail).
+        console.log(
+          `[/api/chat/message] FULL upstream response (server-side only): ${JSON.stringify(
+            gradeBody
+          )}`
+        );
+
+        // Advance the milestone on a pass (advanced is terminal).
+        if (gradeBody.overall === 'pass') {
+          if (session.currentMilestone === 'basic') {
+            session.currentMilestone = 'intermediate';
+          } else if (session.currentMilestone === 'intermediate') {
+            session.currentMilestone = 'advanced';
+          }
+        }
+
+        // Relay the grading result (no presentText passthrough on this branch).
+        answer = await callClaude(
+          milestoneRespondSystem(oldMilestone, gradeBody),
+          session.messages
+        );
+      } else {
+        // No SQL this turn: silently log clarifying-question quality...
+        const detectNote = await callClaude(
+          milestoneDetectSystem(oldMilestone, message),
+          session.messages
+        );
+        console.log(`[milestone-clarifying-question] ${detectNote}`);
+
+        // ...then relay the presented-milestone text essentially as-is.
+        answer = await callClaude(
+          milestoneRespondSystem(oldMilestone, {}, presentText),
+          session.messages
+        );
+      }
     }
 
-    // 4. Return ONLY the minimal surface to the client.
-    return res.json({
-      answer: data.answer ?? '',
-      conversation_id: data.conversation_id ?? '',
-    });
+    // Record the assistant turn and return the minimal client surface.
+    session.messages.push({ role: 'assistant', content: answer });
+    return res.json({ answer: answer ?? '', conversation_id: conversationId });
   } catch (err) {
-    console.error('[/api/chat/message] request to Dify failed:', err);
+    console.error('[/api/chat/message] interview turn failed:', err);
     return res.status(502).json({
       error: true,
-      message: 'Could not reach the assistant. Please try again.',
+      message: 'The assistant is unavailable right now. Please try again.',
     });
   }
 });
+
+// Mock-only introspection endpoint: exposes a conversation's internal session
+// state so plumbing tests can assert the Map contents, id, problemChoice, and
+// milestone transitions directly. Registered ONLY under MOCK_CLAUDE so it can
+// never leak session internals in a real deployment.
+if (process.env.MOCK_CLAUDE === 'true') {
+  app.get('/api/chat/_debug/:id', (req, res) => {
+    const session = conversations.get(req.params.id);
+    if (!session) return res.status(404).json({ found: false });
+    return res.json({ found: true, id: req.params.id, ...session });
+  });
+}
 
 app.listen(PORT, () => {
   console.log(`[startup] PulsePoint SQL frontend listening on http://localhost:${PORT}`);

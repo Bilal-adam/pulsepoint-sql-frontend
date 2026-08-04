@@ -51,7 +51,7 @@ const DIFY_SCREENING_API_KEY = process.env.DIFY_SCREENING_API_KEY;
 // Anthropic config — /api/chat/message now runs the conversational interview
 // directly against Claude. The API key is secret and NEVER shipped to the browser.
 const ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
-const ANTHROPIC_MODEL = process.env.ANTHROPIC_MODEL || 'claude-sonnet-5';
+const ANTHROPIC_MODEL = process.env.ANTHROPIC_MODEL || 'saas-anthropic-claude-sonnet-4-6';
 
 if (!ANTHROPIC_API_KEY) {
   console.warn(
@@ -453,18 +453,20 @@ async function callClaude(systemPrompt, messages) {
     return mockClaude(systemPrompt, messages);
   }
 
-  const res = await fetch('https://api.anthropic.com/v1/messages', {
+  const res = await fetch('https://athena.webmdhelios.com/v1/messages', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'x-api-key': ANTHROPIC_API_KEY,
-      'anthropic-version': '2023-06-01',
+      'Authorization': ANTHROPIC_API_KEY,
+      'user-id': 'bilal.adam@internetbrands.com',
     },
     body: JSON.stringify({
       model: ANTHROPIC_MODEL,
       max_tokens: 1024,
       system: systemPrompt,
       messages,
+      stream: false,
+      temperature: 0.7,
     }),
   });
 

@@ -280,30 +280,41 @@ app.post('/api/grade', async (req, res) => {
         content: `Candidate submitted SQL for the ${oldMilestone} task via the editor.`,
       });
 
-      // The factual half of the relay is decided here, in code — never by the
-      // model. The model only contributes tone, appended after this clause.
-      const safeBody = sanitizeGradeForRelay(body);
-      const factualClause = relayFactualClause(oldMilestone, safeBody);
+      // A 'blocked' result gets NO chat relay. relayFactualClause() would return
+      // BLOCKED_MESSAGE verbatim — the same sentence already set as
+      // response.error and rendered in the output panel — so relaying it would
+      // show the candidate the identical text twice and burn an LLM call on an
+      // outcome that is a polite decline, not part of the evaluation. The
+      // transcript push above still runs, so later turns know a submission
+      // happened; chat_message is simply left unset, exactly as it is for
+      // session-less callers.
+      if (body.overall !== 'blocked') {
+        // The factual half of the relay is decided here, in code — never by the
+        // model. The model only contributes tone, appended after this clause.
+        const safeBody = sanitizeGradeForRelay(body);
+        const factualClause = relayFactualClause(oldMilestone, safeBody);
 
-      // Audit lines: `relay prompt payload` is EXACTLY what the candidate-facing
-      // model was allowed to see (compare against 'FULL upstream response' above
-      // to confirm no answer-key field survived the strip); `factual clause` is
-      // the deterministic text that leads the candidate's message.
-      console.log(
-        `[/api/grade] relay prompt payload (post-sanitize): ${JSON.stringify(safeBody)}`
-      );
-      console.log(
-        `[/api/grade] deterministic factual clause: ${JSON.stringify(factualClause)}`
-      );
+        // Audit lines: `relay prompt payload` is EXACTLY what the candidate-facing
+        // model was allowed to see (compare against 'FULL upstream response' above
+        // to confirm no answer-key field survived the strip); `factual clause` is
+        // the deterministic text that leads the candidate's message.
+        console.log(
+          `[/api/grade] relay prompt payload (post-sanitize): ${JSON.stringify(safeBody)}`
+        );
+        console.log(
+          `[/api/grade] deterministic factual clause: ${JSON.stringify(factualClause)}`
+        );
 
-      const toneText = await callClaude(
-        milestoneRespondSystem(oldMilestone, body, undefined, factualClause),
-        session.messages
-      );
-      const chatMessage = composeRelayMessage(factualClause, toneText);
-      session.messages.push({ role: 'assistant', content: chatMessage });
+        const toneText = await callClaude(
+          milestoneRespondSystem(oldMilestone, body, undefined, factualClause),
+          session.messages
+        );
+        const chatMessage = composeRelayMessage(factualClause, toneText);
+        session.messages.push({ role: 'assistant', content: chatMessage });
 
-      response.chat_message = chatMessage;
+        response.chat_message = chatMessage;
+      }
+
       response.milestone = session.currentMilestone;
     }
 

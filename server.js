@@ -181,8 +181,15 @@ function computeBehaviorSignal(run_log, page_load_timestamp, sql) {
 // We log the full response server-side and return only { overall, error }.
 // ---------------------------------------------------------------------------
 app.post('/api/grade', async (req, res) => {
-  const { milestone, sql, intermediate_sql, run_log, page_load_timestamp, conversation_id } =
-    req.body || {};
+  const {
+    milestone,
+    sql,
+    intermediate_sql,
+    run_log,
+    page_load_timestamp,
+    conversation_id,
+    behavioral_signals,
+  } = req.body || {};
 
   if (typeof sql !== 'string' || milestone === undefined || milestone === null) {
     return res.status(400).json({
@@ -267,6 +274,13 @@ app.post('/api/grade', async (req, res) => {
     // when a session was found; direct API callers get the unchanged
     // { overall, error } shape.
     if (session) {
+      // Store batched behavioral signals (advisory only). Appended, never
+      // overwritten — beacon (/api/track-event) and grade calls both contribute
+      // — and deliberately kept out of the overall/error computation above.
+      if (behavioral_signals && typeof behavioral_signals === 'object') {
+        session.behavioralSignals.push({ source: 'grade', ...behavioral_signals });
+      }
+
       const oldMilestone = session.currentMilestone;
 
       if (body.overall === 'pass') {
@@ -383,6 +397,9 @@ function getOrCreateChatSession(conversationId, stage) {
       problemChoice: null,
       // milestone-only:
       currentMilestone: 'basic',
+      // Advisory behavioral integrity signals (paste + focus-loss), appended by
+      // /api/grade (batched) and /api/track-event (beacon). Never affects grading.
+      behavioralSignals: [],
     };
     conversations.set(id, session);
   }
@@ -914,6 +931,25 @@ app.post('/api/chat/message', async (req, res) => {
       message: 'The assistant is unavailable right now. Please try again.',
     });
   }
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/track-event — best-effort behavioral-signal sink for sendBeacon.
+//
+// Fire-and-forget: the browser beacons a { conversation_id, event } snapshot on
+// tab-hide so signals survive a mid-session close. Appends the event to the
+// session's behavioralSignals (advisory only; never touches grading). Always
+// returns 200 with no body, even for an unknown/absent conversation_id, since
+// sendBeacon cannot handle a meaningful error response anyway.
+// ---------------------------------------------------------------------------
+app.post('/api/track-event', (req, res) => {
+  const { conversation_id, event } = req.body || {};
+  const session =
+    typeof conversation_id === 'string' ? conversations.get(conversation_id) : undefined;
+  if (session && event !== undefined) {
+    session.behavioralSignals.push(event);
+  }
+  return res.sendStatus(200);
 });
 
 // Mock-only introspection endpoint: exposes a conversation's internal session

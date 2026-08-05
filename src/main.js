@@ -52,12 +52,79 @@ function recordRun() {
 }
 
 // ---------------------------------------------------------------------------
+// Behavioral integrity signals (advisory only — NEVER affects grading).
+//
+// Two client-side signals captured per session for later human review:
+//   * clipboard paste events into the editor, and
+//   * tab/window focus loss (blur -> focus cycles).
+// Buffers are in-memory only and reset on page load (single-sitting interview,
+// no persistence across reloads). Sent to the BFF batched on each /api/grade
+// call, plus a best-effort sendBeacon on tab-hide so nothing is lost if the tab
+// is closed mid-session. Kept entirely separate from grading/pass-fail logic.
+// ---------------------------------------------------------------------------
+const behavioral = { pasteEvents: [], focusEvents: [] };
+// Total characters inserted into the doc (typed + pasted), accumulated via the
+// editor's updateListener; typed-only is derived as inserted minus pasted.
+let totalInsertedChars = 0;
+// Timestamp (ms) of the current unresolved blur, or null when focused.
+let blurStartMs = null;
+
+// Aggregate snapshot the reviewer sees. Computed at send time from the buffers.
+function buildBehavioralSignals() {
+  const totalPastedChars = behavioral.pasteEvents.reduce(
+    (sum, e) => sum + e.pastedCharCount,
+    0
+  );
+  const totalBlurMs = behavioral.focusEvents.reduce(
+    (sum, e) => sum + e.durationMs,
+    0
+  );
+  return {
+    pasteEvents: behavioral.pasteEvents.slice(),
+    focusEvents: behavioral.focusEvents.slice(),
+    totalPastedChars,
+    // Typed characters = everything inserted that wasn't pasted (never negative).
+    totalTypedChars: Math.max(0, totalInsertedChars - totalPastedChars),
+    blurCount: behavioral.focusEvents.length,
+    totalBlurMs,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Editor
 // ---------------------------------------------------------------------------
 const editor = new EditorView({
   state: EditorState.create({
     doc: STARTER_SQL,
-    extensions: [basicSetup, sql()],
+    extensions: [
+      basicSetup,
+      sql(),
+      // Count all inserted characters (typed + pasted) for the typed/pasted split.
+      EditorView.updateListener.of((update) => {
+        if (!update.docChanged) return;
+        update.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => {
+          totalInsertedChars += inserted.length;
+        });
+      }),
+      // Capture clipboard pastes. Returns false so CodeMirror still applies the
+      // paste normally; we only observe it. resultingEditorCharCount is read on
+      // the next tick, after CodeMirror has applied the inserted text.
+      EditorView.domEventHandlers({
+        paste(event) {
+          const text =
+            (event.clipboardData && event.clipboardData.getData('text')) || '';
+          const pastedCharCount = text.length;
+          setTimeout(() => {
+            behavioral.pasteEvents.push({
+              timestamp: new Date().toISOString(),
+              pastedCharCount,
+              resultingEditorCharCount: getSql().length,
+            });
+          }, 0);
+          return false;
+        },
+      }),
+    ],
   }),
   parent: document.getElementById('editor'),
 });
@@ -65,6 +132,53 @@ const editor = new EditorView({
 function getSql() {
   return editor.state.doc.toString();
 }
+
+// --- Focus-loss tracking (visibilitychange primary; blur/focus fallback) -----
+// A blur starts a timer; the next focus/visible closes it into one focusEvent.
+// Guards ensure the visibilitychange and window blur/focus paths never
+// double-count a single blur cycle.
+function onBlurStart() {
+  if (blurStartMs === null) blurStartMs = Date.now();
+}
+function onFocusResume() {
+  if (blurStartMs === null) return;
+  const resumed = Date.now();
+  behavioral.focusEvents.push({
+    blurredAt: new Date(blurStartMs).toISOString(),
+    resumedAt: new Date(resumed).toISOString(),
+    durationMs: resumed - blurStartMs,
+  });
+  blurStartMs = null;
+}
+
+// Best-effort beacon so signals survive a mid-session tab close. No-op until a
+// chat session exists (nothing to attach to server-side).
+function sendBehaviorBeacon() {
+  try {
+    if (!chatConversationId || !navigator.sendBeacon) return;
+    const payload = {
+      conversation_id: chatConversationId,
+      event: { type: 'beacon', at: new Date().toISOString(), ...buildBehavioralSignals() },
+    };
+    navigator.sendBeacon(
+      '/api/track-event',
+      new Blob([JSON.stringify(payload)], { type: 'application/json' })
+    );
+  } catch (_e) {
+    /* fire-and-forget: never surface beacon failures */
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    onBlurStart();
+    sendBehaviorBeacon();
+  } else if (document.visibilityState === 'visible') {
+    onFocusResume();
+  }
+});
+window.addEventListener('blur', onBlurStart);
+window.addEventListener('focus', onFocusResume);
 
 // Current milestone shown in the (now read-only) status display. The server
 // derives the AUTHORITATIVE milestone from the chat session when grading, so
@@ -384,6 +498,10 @@ async function handleSubmit() {
         // conversational relay + milestone advancement from the single grading
         // path. Empty string when the chat hasn't started yet (no session).
         conversation_id: chatConversationId,
+        // Advisory behavioral integrity signals batched with this submission
+        // (paste + focus-loss). Purely additive metadata for later review —
+        // the server must never let this influence overall/pass-fail.
+        behavioral_signals: buildBehavioralSignals(),
       }),
     });
     const data = await res.json();

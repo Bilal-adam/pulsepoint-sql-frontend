@@ -470,7 +470,7 @@ async function callClaude(systemPrompt, messages) {
     return mockClaude(systemPrompt, messages);
   }
 
-  const res = await fetch('https://athena.webmdhelios.com/v1/messages', {
+  const res = await fetch('https://athena-public.webmdhelios.com/v1/messages', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

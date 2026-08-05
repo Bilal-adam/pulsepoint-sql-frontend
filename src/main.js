@@ -226,6 +226,23 @@ const PROBLEM_LETTER = (() => {
   return ['A', 'B', 'C', 'D'].includes(p) ? p : 'A';
 })();
 
+// Cross-track nav: point the header link at whichever track this page is NOT in,
+// so a candidate or stakeholder can discover the other one. Purely navigational —
+// touches nothing in the grading or chat paths.
+function initTrackNav() {
+  const link = document.getElementById('track-nav-link');
+  if (!link) return;
+  if (IS_SCREENING) {
+    link.textContent = 'Switch to Milestone track';
+    link.href = '/';
+  } else {
+    link.textContent = 'Switch to Screening track';
+    link.href = '/?stage=screening';
+  }
+}
+
+initTrackNav();
+
 // ---------------------------------------------------------------------------
 // Output rendering helpers
 // ---------------------------------------------------------------------------

@@ -404,3 +404,15 @@ tbody tr:nth-child(even) {
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+/* Cross-track nav link in the header (text/href set by initTrackNav()). */
+.track-nav-link {
+  font-size: 12px;
+  color: var(--muted);
+  text-decoration: underline;
+  white-space: nowrap;
+}
+
+.track-nav-link:hover {
+  color: var(--text);
+}

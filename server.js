@@ -569,6 +569,23 @@ Ask: "Several students in the same class scored identically on this exam. Write 
 Your output for this step should ONLY be the problem statement and the request for their approach — do not ask follow-up or pushback questions yourself.`;
 }
 
+// Deterministic backstop for the screening first turn's practice-editor link.
+//
+// screeningFirstTurnSystem() instructs the model to hand the candidate the
+// practice-editor link, but at temperature 0.7 it complies only about half the
+// time — leaving candidates with no way to test their SQL. This appends the link
+// when (and only when) it is absent, so the guarantee no longer depends on the
+// model. Purely additive: an already-present link is returned untouched, and the
+// { answer, conversation_id } response shape is unchanged either way.
+function ensurePracticeLink(answerText, frontendBaseUrl, problemChoice) {
+  const link = `${frontendBaseUrl}/?stage=screening&problem=${problemChoice}`;
+  const text = typeof answerText === 'string' ? answerText : '';
+  if (text.includes(link)) {
+    return text;
+  }
+  return `${text}\n\nHere's the link so you can test your SQL and see real output before explaining your approach: ${link}`;
+}
+
 // Screening, later turns: collapses Dify's Knowledge Retrieval + Extract Concept
 // + Fire Pushback/Fallback into one call, with the curated library inlined.
 function screeningFollowupSystem() {
@@ -896,6 +913,10 @@ app.post('/api/chat/message', async (req, res) => {
           screeningFirstTurnSystem(session.problemChoice),
           session.messages
         );
+        // Guarantee the practice-editor link regardless of model compliance.
+        // First turn only — later screening turns and the milestone branch are
+        // unaffected.
+        answer = ensurePracticeLink(answer, FRONTEND_BASE_URL, session.problemChoice);
       } else {
         answer = await callClaude(screeningFollowupSystem(), session.messages);
       }

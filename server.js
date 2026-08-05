@@ -319,10 +319,27 @@ app.post('/api/grade', async (req, res) => {
           `[/api/grade] deterministic factual clause: ${JSON.stringify(factualClause)}`
         );
 
-        const toneText = await callClaude(
-          milestoneRespondSystem(oldMilestone, body, undefined, factualClause),
-          session.messages
-        );
+        // 'fail' takes its next-step sentence from FAIL_TONE_VARIANTS instead of
+        // the model, rotating per session so a candidate's consecutive failures
+        // never read the same line twice (see the constant for why). No LLM call
+        // is made on this path at all. Every other 'overall' value is unchanged.
+        let toneText;
+        if (body.overall === 'fail') {
+          const failIndex =
+            typeof session.failToneIndex === 'number' ? session.failToneIndex : 0;
+          toneText = FAIL_TONE_VARIANTS[failIndex % FAIL_TONE_VARIANTS.length];
+          session.failToneIndex = failIndex + 1;
+          console.log(
+            `[/api/grade] deterministic fail tone (no LLM call): variant ${
+              failIndex % FAIL_TONE_VARIANTS.length
+            }`
+          );
+        } else {
+          toneText = await callClaude(
+            milestoneRespondSystem(oldMilestone, body, undefined, factualClause),
+            session.messages
+          );
+        }
         const chatMessage = composeRelayMessage(factualClause, toneText);
         session.messages.push({ role: 'assistant', content: chatMessage });
 
@@ -400,6 +417,9 @@ function getOrCreateChatSession(conversationId, stage) {
       // Advisory behavioral integrity signals (paste + focus-loss), appended by
       // /api/grade (batched) and /api/track-event (beacon). Never affects grading.
       behavioralSignals: [],
+      // Rotation position into FAIL_TONE_VARIANTS, so this candidate's
+      // consecutive failed submissions never repeat the same next-step sentence.
+      failToneIndex: 0,
     };
     conversations.set(id, session);
   }
@@ -696,6 +716,31 @@ function sanitizeGradeForRelay(gradeBody) {
   return safe;
 }
 
+// Deterministic next-step sentences for the 'fail' relay, rotated per session.
+//
+// Why these are hardcoded rather than model-written: the 'fail' bullet in
+// milestoneRespondSystem() reliably suppresses unearned encouragement (measured
+// 0/15 affirming hits, vs 5/15 before that ban), but it also collapses the
+// model's wording to a single repeated sentence (2/15 distinct, vs 14/15
+// pre-ban) — the safest completion satisfying ~20 prohibitions is one minimal
+// generic line. This sentence is pure boilerplate: it carries no grading detail
+// and there is nothing the model can add that code cannot, so it is chosen here
+// instead — the same code-level-guarantee pattern as ensurePracticeLink(). Every
+// other 'overall' value still gets its tone from the model, unchanged.
+//
+// Constraints on anything added here: exactly one sentence, neutral and
+// practical, no affirming/validating/reassuring language about the correctness or
+// direction of the candidate's approach, and never an echo of any factual clause
+// from relayFactualClause().
+const FAIL_TONE_VARIANTS = [
+  "Take another look and resubmit when you're ready.",
+  "Review your query and give it another pass whenever you're ready.",
+  'Go ahead and revisit your approach, then resubmit.',
+  'Take a moment to reconsider your query before resubmitting.',
+  "Have another look at your query and try again when you're ready.",
+  "Step back through your logic, then submit again when you're ready.",
+];
+
 // Build the FACTUAL opening clause of a grade relay, deterministically, in JS.
 //
 // This used to be the model's job, and the model got it wrong intermittently
@@ -823,12 +868,12 @@ IMPORTANT — the factual part of this message is ALREADY WRITTEN. The system ha
 Your ONLY job is to write the 1-2 sentences that come AFTER that opening. Do NOT reproduce that opening sentence — it is already on screen. Your output is appended directly to it, so start with NEW information. Rules for your output:
 - Do NOT restate, rephrase, summarize, soften, contradict, or re-litigate what the opening sentence already says. Never say whether the query ran, didn't run, passed, failed, was correct, or was incorrect — that has already been stated. Do not copy the opening sentence or any paraphrase of it into your output; if you repeat it, the candidate reads the same fact twice.
 - Do NOT begin with a status word or a transition that re-frames the verdict ("So...", "Unfortunately...", "It looks like...", "That means...", "In other words...", "However...").
-- DO add brief, natural, interviewer-style tone: encouragement, and what to do next.
+- DO add brief, natural, interviewer-style tone and what to do next. Warm encouragement belongs ONLY in the 'pass' case. For every other result ('fail', 'query_error', 'blocked', 'pass_with_warning'), keep the tone neutral and matter-of-fact — practical next-step guidance only, with NO affirming, validating, or reassuring language about the correctness or direction of the candidate's approach. This is an assessment, not coaching. Vary your phrasing naturally from one turn to the next rather than settling into an identical templated sentence — neutral does not mean robotic or repetitive.
 - Write as a continuation of the opening sentence, in the same voice. Keep it to 1-2 sentences. Never mention 'JSON,' 'the API,' 'the grading service,' or any internal system detail.
 
 What to add, by 'overall' value:
 - 'pass' — the candidate's milestone (before this pass) is: ${oldMilestone}. If that value is 'advanced', add a brief congratulation only — do NOT mention a 'next milestone'. Otherwise add something like 'When you're ready for the next milestone, just type any key and press Enter.' Do NOT reveal anything about the next milestone's task.
-- 'fail' — invite them to review and try again. You are deliberately NOT told which columns, rows, or values were wrong. Say nothing specific about what differed, and do NOT guess, speculate, or infer it from the task description — no mention of missing columns, extra columns, wrong counts, wrong dates, row counts, or specific values.
+- 'fail' — invite them to review and try again. Do NOT use any affirming, validating, or reassuring language about the correctness or direction of their approach. Banned examples include (but are not limited to): "you're on the right track", "close", "almost there", "good start", "makes sense", "solid approach", "nice try", "on the right path", "headed in the right direction", "well done". The answer was incorrect — any such language contradicts that and contaminates the integrity signal being measured. You are deliberately NOT told which columns, rows, or values were wrong. Say nothing specific about what differed, and do NOT guess, speculate, or infer it from the task description — no mention of missing columns, extra columns, wrong counts, wrong dates, row counts, or specific values.
 - 'query_error' — you MAY point at the specific column name, typo, or syntax the engine objected to, taken from the 'error' text, and ask them to fix it and resubmit. Do not reveal expected values.
 - 'blocked' — briefly ask them to resubmit a read-only SELECT query. Keep it matter-of-fact.
 - 'pass_with_warning' — the main query was correct but the submission is not complete. Ask them to fix the outstanding problem and resubmit. Do NOT tell them to move on to the next milestone.

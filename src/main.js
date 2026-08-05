@@ -232,13 +232,25 @@ const PROBLEM_LETTER = (() => {
 function initTrackNav() {
   const link = document.getElementById('track-nav-link');
   if (!link) return;
+
+  // Carry the current query string across the switch rather than dropping it, so
+  // params like ?milestone= survive. Cloned from window.location.search so the
+  // module-level screeningParams is left untouched.
+  const params = new URLSearchParams(window.location.search);
+
   if (IS_SCREENING) {
     link.textContent = 'Switch to Milestone track';
-    link.href = '/';
+    // 'stage' and 'problem' are screening-only; everything else is preserved.
+    params.delete('stage');
+    params.delete('problem');
   } else {
     link.textContent = 'Switch to Screening track';
-    link.href = '/?stage=screening';
+    // 'milestone' is harmless in screening mode, so it is deliberately kept.
+    params.set('stage', 'screening');
   }
+
+  const query = params.toString();
+  link.href = query ? `/?${query}` : '/';
 }
 
 initTrackNav();

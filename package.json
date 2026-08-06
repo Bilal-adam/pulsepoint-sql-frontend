@@ -13,7 +13,8 @@
     "dev": "npm run build && node server.js"
   },
   "dependencies": {
-    "express": "^4.19.2"
+    "express": "^4.19.2",
+    "express-rate-limit": "^7.4.0"
   },
   "devDependencies": {
     "@codemirror/lang-sql": "^6.7.0",

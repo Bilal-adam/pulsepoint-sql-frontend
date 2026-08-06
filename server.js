@@ -16,12 +16,50 @@
 const path = require('path');
 const crypto = require('crypto');
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 
 const app = express();
+// Render terminates TLS at its own proxy and passes the real candidate IP in
+// X-Forwarded-For. Without this, req.ip (and therefore the per-IP rate limiter
+// below) would see Render's internal proxy IP for every request.
+app.set('trust proxy', 1);
 const PORT = process.env.PORT || 3000;
 
 // Minimum trimmed SQL length required to Submit (mirrors the client check).
 const MIN_SQL_LENGTH = 20;
+
+// Maximum trimmed SQL length accepted by /api/run and /api/grade. Defense
+// against an oversized payload that still fits inside the 256kb JSON envelope.
+const MAX_SQL_LENGTH = Number(process.env.SQL_MAX_LENGTH || 10000);
+
+// ---------------------------------------------------------------------------
+// Rate limiting — applied to the two SQL-execution routes only (/api/run and
+// /api/grade). Chat, behavior logging, event tracking and static files are
+// deliberately NOT limited here.
+// ---------------------------------------------------------------------------
+
+// Per-candidate limiter: keyed by real IP (trust proxy above makes req.ip
+// reflect the actual client via Render's X-Forwarded-For). Generous enough for
+// legitimate iterative run/submit use, tight enough to stop a scripted flood
+// from one source.
+const perIpSqlLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: Number(process.env.SQL_RATE_LIMIT_PER_IP_PER_MIN || 30),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { status: 'blocked', error: 'Too many requests — please slow down.' },
+});
+
+// Global backstop: protects the execution service if many distinct IPs (e.g.
+// behind a shared corporate/VPN egress) hit it at once.
+const globalSqlLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: Number(process.env.SQL_RATE_LIMIT_GLOBAL_PER_MIN || 300),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: () => 'global',
+  message: { status: 'blocked', error: 'Service is busy — please try again shortly.' },
+});
 
 // Generic message substituted for the real guardrail reason on any "blocked"
 // result, so the specific guardrail detail never leaves the server. Must stay
@@ -100,7 +138,7 @@ async function forwardToUpstream(pathname, payload) {
 // ---------------------------------------------------------------------------
 // POST /api/run  — forward { sql } to {UPSTREAM}/run, pass body through as-is.
 // ---------------------------------------------------------------------------
-app.post('/api/run', async (req, res) => {
+app.post('/api/run', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
   const { sql } = req.body || {};
 
   if (typeof sql !== 'string') {
@@ -109,6 +147,20 @@ app.post('/api/run', async (req, res) => {
       columns: [],
       rows: [],
       error: 'Request body must include a "sql" string.',
+    });
+  }
+
+  // Maximum-length guard: reject oversized submissions before forwarding
+  // anything upstream.
+  if (sql.trim().length > MAX_SQL_LENGTH) {
+    console.log(
+      `[/api/run] rejected: sql too long (${sql.trim().length} > ${MAX_SQL_LENGTH}); not forwarding upstream`
+    );
+    return res.status(400).json({
+      status: 'query_error',
+      columns: [],
+      rows: [],
+      error: 'Query is too long for this environment.',
     });
   }
 
@@ -180,7 +232,7 @@ function computeBehaviorSignal(run_log, page_load_timestamp, sql) {
 // (final_report / intermediate_diagnostic) which MUST NOT reach the browser.
 // We log the full response server-side and return only { overall, error }.
 // ---------------------------------------------------------------------------
-app.post('/api/grade', async (req, res) => {
+app.post('/api/grade', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
   const {
     milestone,
     sql,
@@ -207,6 +259,18 @@ app.post('/api/grade', async (req, res) => {
     return res.status(400).json({
       overall: null,
       error: 'Query is too short to submit.',
+    });
+  }
+
+  // Maximum-length guard: reject oversized submissions before forwarding
+  // anything upstream.
+  if (sql.trim().length > MAX_SQL_LENGTH) {
+    console.log(
+      `[/api/grade] rejected: sql too long (${sql.trim().length} > ${MAX_SQL_LENGTH}); not forwarding upstream`
+    );
+    return res.status(400).json({
+      overall: null,
+      error: 'Query is too long for this environment.',
     });
   }
 

@@ -111,28 +111,116 @@ function upstreamUrl(pathname) {
 app.use(express.json({ limit: '256kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
+// Cold-start retry schedule. The execution service runs on Render's free tier,
+// which sleeps when idle; while it wakes, Render answers with a placeholder
+// HTML page instead of the service's JSON. One waiting period per retry, so
+// the total wait across all attempts is 4 + 8 + 8 = 20s — sized against the
+// observed wake time rather than the single ~7s gap that was not enough.
+const COLD_START_RETRY_DELAYS_MS = [4000, 8000, 8000];
+const COLD_START_MAX_ATTEMPTS = COLD_START_RETRY_DELAYS_MS.length + 1;
+
+// Only these statuses mean "still waking" when the body is not JSON. A gateway
+// that has nothing to talk to yet answers 502/503/504; so does Render's
+// placeholder page. A non-JSON 500 is the opposite signal — the service is
+// awake and its handler crashed — so it must fail fast rather than spend 20s
+// retrying and then blame a cold start for a real bug.
+const COLD_START_RETRY_STATUSES = new Set([502, 503, 504]);
+
+// Shown to the candidate when the service never woke up in time. Deliberately
+// carries no upstream body: the placeholder HTML is noise to a candidate.
+const COLD_START_MESSAGE =
+  'The grading service is still starting up. Please wait a moment and try again.';
+
+// Shown when the upstream answered but its response was not usable. Also keeps
+// the raw body out of the candidate's view; the detail goes to the server log.
+const UPSTREAM_ERROR_MESSAGE =
+  'The grading service returned an unexpected response. Please try again.';
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
  * Forward a POST to the upstream FastAPI service with the secret key header.
- * Returns { ok, status, body } where `body` is the parsed JSON (or raw text).
+ * Returns { ok, status, body } where `body` is the parsed JSON.
+ *
+ * Retried only on signals that actually indicate a cold start: a network-level
+ * failure/timeout, or a non-JSON body carrying a 502/503/504. A non-JSON body
+ * with any other status (notably a 500 with a real error page) is returned
+ * immediately as an upstream error — no retries, no waiting.
+ *
+ * If every attempt fails at the network level, the last error is rethrown so
+ * the caller's existing catch block still produces its 502 unchanged.
  */
 async function forwardToUpstream(pathname, payload) {
-  const res = await fetch(upstreamUrl(pathname), {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-API-Key': API_KEY || '',
-    },
-    body: JSON.stringify(payload),
-  });
+  let res;
+  let text;
 
-  const text = await res.text();
-  let body;
-  try {
-    body = text ? JSON.parse(text) : {};
-  } catch (_e) {
-    body = { error: `Upstream returned non-JSON response: ${text.slice(0, 500)}` };
+  for (let attempt = 1; attempt <= COLD_START_MAX_ATTEMPTS; attempt += 1) {
+    const delayMs = COLD_START_RETRY_DELAYS_MS[attempt - 1];
+
+    try {
+      res = await fetch(upstreamUrl(pathname), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': API_KEY || '',
+        },
+        body: JSON.stringify(payload),
+      });
+      text = await res.text();
+    } catch (err) {
+      // Network-level failure/timeout — the service may simply not be up yet.
+      if (delayMs === undefined) throw err;
+      console.log(
+        `[upstream] ${pathname} attempt ${attempt}/${COLD_START_MAX_ATTEMPTS} failed at the network ` +
+          `level (${err.code || err.name || 'error'}) — probable cold start; retrying in ${delayMs / 1000}s`
+      );
+      await sleep(delayMs);
+      continue;
+    }
+
+    try {
+      // An empty body stays a success ({}), exactly as before.
+      const body = text ? JSON.parse(text) : {};
+      if (attempt > 1) {
+        console.log(
+          `[upstream] ${pathname} recovered on attempt ${attempt}/${COLD_START_MAX_ATTEMPTS}`
+        );
+      }
+      return { ok: res.ok, status: res.status, body };
+    } catch (_e) {
+      // Non-JSON body. Only a gateway-style status means "still waking".
+      if (!COLD_START_RETRY_STATUSES.has(res.status)) {
+        console.log(
+          `[upstream] ${pathname} returned non-JSON with status ${res.status} — real upstream ` +
+            `error, not a cold start; failing fast. Body: ${text.slice(0, 500)}`
+        );
+        return {
+          ok: false,
+          status: res.status,
+          body: { status: 'query_error', error: UPSTREAM_ERROR_MESSAGE },
+        };
+      }
+
+      if (delayMs === undefined) break;
+      console.log(
+        `[upstream] ${pathname} attempt ${attempt}/${COLD_START_MAX_ATTEMPTS} returned non-JSON ` +
+          `(status ${res.status}, ${text.length} bytes) — probable cold start; retrying in ${delayMs / 1000}s`
+      );
+      await sleep(delayMs);
+    }
   }
-  return { ok: res.ok, status: res.status, body };
+
+  console.log(
+    `[upstream] ${pathname} still non-JSON after ${COLD_START_MAX_ATTEMPTS} attempts; ` +
+      'returning cold-start message to caller'
+  );
+  return {
+    ok: false,
+    status: res.status,
+    body: { status: 'query_error', error: COLD_START_MESSAGE },
+  };
 }
 
 // ---------------------------------------------------------------------------

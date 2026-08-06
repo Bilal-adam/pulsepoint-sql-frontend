@@ -274,6 +274,23 @@ app.post('/api/grade', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
     });
   }
 
+  // Same maximum-length guard for intermediate_sql, which is also forwarded
+  // upstream inside the same JSON envelope. Without this, a max-length `sql`
+  // paired with a very large intermediate_sql could still exceed the execution
+  // service's request-body limit and come back as a 413.
+  if (
+    typeof intermediate_sql === 'string' &&
+    intermediate_sql.trim().length > MAX_SQL_LENGTH
+  ) {
+    console.log(
+      `[/api/grade] rejected: intermediate_sql too long (${intermediate_sql.trim().length} > ${MAX_SQL_LENGTH}); not forwarding upstream`
+    );
+    return res.status(400).json({
+      overall: null,
+      error: 'Intermediate query is too long for this environment.',
+    });
+  }
+
   // If this submission belongs to a live chat session, that SESSION's milestone
   // is authoritative — the editor Submit is now the single grading/advancement
   // path, so the client-sent `milestone` is only a fallback for direct API

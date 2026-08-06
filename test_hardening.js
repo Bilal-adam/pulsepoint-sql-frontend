@@ -22,6 +22,11 @@ const BASE = process.env.BASE || 'http://127.0.0.1:3000';
 const EXEC = process.env.EXEC || 'http://127.0.0.1:8000';
 const EXEC_KEY = process.env.PULSEPOINT_API_KEY || '';
 
+// Must match the execution service's PULSEPOINT_MAX_BODY_BYTES.
+const MAX_BODY_BYTES = Number(process.env.PULSEPOINT_MAX_BODY_BYTES || 16384);
+// Must match the BFF's SQL_MAX_LENGTH.
+const MAX_SQL_LENGTH = Number(process.env.SQL_MAX_LENGTH || 10000);
+
 let passed = 0;
 let failed = 0;
 
@@ -156,9 +161,10 @@ async function testLengthCap(base) {
 // with 413, when hit DIRECTLY (bypassing server.js entirely).
 // -----------------------------------------------------------------------
 async function testExecBodyLimit() {
-  console.log('\nTest C: direct execution-service call with Content-Length > 10240');
+  console.log(`\nTest C: direct execution-service call with Content-Length > ${MAX_BODY_BYTES}`);
 
-  const big = JSON.stringify({ sql: `SELECT ${'a'.repeat(11000)}` });
+  // Comfortably over the limit regardless of how MAX_BODY_BYTES is configured.
+  const big = JSON.stringify({ sql: `SELECT ${'a'.repeat(MAX_BODY_BYTES + 2000)}` });
   const bytes = Buffer.byteLength(big);
   console.log(`  body bytes: ${bytes}`);
 
@@ -170,7 +176,7 @@ async function testExecBodyLimit() {
   const body = await res.json();
   console.log(`  ${EXEC}/run -> ${res.status} ${JSON.stringify(body)}`);
 
-  check('body exceeds the 10240-byte limit', bytes > 10240, `${bytes} bytes`);
+  check(`body exceeds the ${MAX_BODY_BYTES}-byte limit`, bytes > MAX_BODY_BYTES, `${bytes} bytes`);
   check('execution service responds 413', res.status === 413, `status ${res.status}`);
   check('413 body is the size-limit message', body.error === 'Request body too large.', JSON.stringify(body));
 
@@ -198,13 +204,183 @@ async function testHealth() {
   check('/health returns 200', res.status === 200, `status ${res.status}`);
 }
 
+// -----------------------------------------------------------------------
+// Test E: the two limits must COMPOSE, not conflict. A submission the BFF
+// accepts (SQL at exactly MAX_SQL_LENGTH) must not then be rejected by the
+// execution service's body limit with a false 413 — including once the JSON
+// envelope, `milestone` and `intermediate_sql` are accounted for.
+// -----------------------------------------------------------------------
+async function testLimitComposition(base) {
+  console.log('\nTest E: max-length SQL survives BOTH layers (no false 413)');
+
+  // Exactly at the BFF's cap.
+  const maxSql = `SELECT ${'a'.repeat(MAX_SQL_LENGTH - 7)}`;
+  const intermediate = `SELECT ${'b'.repeat(500)}`;
+
+  // What the BFF actually forwards upstream: { milestone, sql, intermediate_sql }.
+  const forwarded = JSON.stringify({
+    milestone: 'basic',
+    sql: maxSql,
+    intermediate_sql: intermediate,
+  });
+  const fwdBytes = Buffer.byteLength(forwarded);
+  console.log(`  sql=${maxSql.length} chars, intermediate_sql=${intermediate.length} chars`);
+  console.log(`  forwarded upstream envelope: ${fwdBytes} bytes (limit ${MAX_BODY_BYTES})`);
+
+  check(
+    'forwarded envelope fits under the execution-service body limit',
+    fwdBytes <= MAX_BODY_BYTES,
+    `${fwdBytes} <= ${MAX_BODY_BYTES}`
+  );
+
+  // Direct to the execution service: must NOT be a 413.
+  const direct = await fetch(`${EXEC}/grade`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-API-Key': EXEC_KEY },
+    body: forwarded,
+  });
+  const directBody = await direct.json().catch(() => null);
+  console.log(`  direct ${EXEC}/grade -> ${direct.status}`);
+  check('direct execution-service call is NOT a false 413', direct.status !== 413, `status ${direct.status}`);
+
+  // Through the full stack: must NOT be a 413 and must not be length-rejected.
+  const res = await fetch(`${base}/api/grade`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ milestone: 'basic', sql: maxSql, intermediate_sql: intermediate }),
+  });
+  const data = await res.json().catch(() => null);
+  console.log(`  full stack ${base}/api/grade -> ${res.status} ${JSON.stringify(data).slice(0, 160)}`);
+  check('full-stack call is NOT a 413', res.status !== 413, `status ${res.status}`);
+  check(
+    'full-stack call is NOT rejected as too long',
+    !data || data.error !== 'Query is too long for this environment.',
+    JSON.stringify(data && data.error)
+  );
+  check(
+    'upstream reported a real grading outcome (no size rejection)',
+    data && data.error !== 'Request body too large.',
+    JSON.stringify(data && data.error)
+  );
+}
+
+// -----------------------------------------------------------------------
+// Test F: intermediate_sql has its own MAX_SQL_LENGTH cap on /api/grade.
+//
+// Case 1 — oversized intermediate_sql alone (with short, valid sql) must be
+// rejected 400 BEFORE any upstream call. Proven with the kill-upstream
+// technique: against a BFF whose upstream is DOWN, a length rejection still
+// returns 400, whereas anything that reached the forward path returns 502.
+//
+// Case 2 — the previously-broken composition (sql at the 10000 cap +
+// intermediate_sql at 6300 chars) must now grade normally: both are within
+// their own caps, so neither layer may reject it.
+// -----------------------------------------------------------------------
+async function testIntermediateSqlCap(base, deadBase) {
+  console.log('\nTest F: intermediate_sql length cap on /api/grade');
+
+  async function gradeTo(target, payload) {
+    const res = await fetch(`${target}/api/grade`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return { status: res.status, data: await res.json().catch(() => null) };
+  }
+
+  // --- Case 1: oversized intermediate_sql, short valid sql ---
+  const shortValidSql = 'SELECT user_id FROM vendor_table3_raw LIMIT 1';
+  const bigIntermediate = `SELECT ${'b'.repeat(10050)}`;
+  console.log(
+    `  case 1: sql=${shortValidSql.length} chars (valid), intermediate_sql=${bigIntermediate.length} chars`
+  );
+
+  const c1 = await gradeTo(base, {
+    milestone: 'basic',
+    sql: shortValidSql,
+    intermediate_sql: bigIntermediate,
+  });
+  console.log(`  ${base}/api/grade -> ${c1.status} ${JSON.stringify(c1.data)}`);
+  check('oversized intermediate_sql rejected with 400', c1.status === 400, `status ${c1.status}`);
+  check(
+    'message is "Intermediate query is too long for this environment."',
+    c1.data && c1.data.error === 'Intermediate query is too long for this environment.',
+    JSON.stringify(c1.data && c1.data.error)
+  );
+  check(
+    'rejection keeps the existing { overall, error } shape',
+    c1.data && c1.data.overall === null &&
+      Object.keys(c1.data).sort().join(',') === 'error,overall',
+    JSON.stringify(c1.data && Object.keys(c1.data))
+  );
+
+  // Kill-upstream proof: 400 (not 502) means we never entered the forward path.
+  if (deadBase) {
+    const dead = await gradeTo(deadBase, {
+      milestone: 'basic',
+      sql: shortValidSql,
+      intermediate_sql: bigIntermediate,
+    });
+    console.log(`  upstream-DOWN ${deadBase}/api/grade -> ${dead.status} ${JSON.stringify(dead.data)}`);
+    check(
+      'with upstream DOWN, still 400 (never forwarded upstream)',
+      dead.status === 400 && dead.data.error === 'Intermediate query is too long for this environment.',
+      `status ${dead.status}`
+    );
+
+    // Control: a payload within all caps DOES try to forward, so it 502s.
+    const control = await gradeTo(deadBase, { milestone: 'basic', sql: shortValidSql });
+    console.log(`  upstream-DOWN control (within caps) -> ${control.status} ${JSON.stringify(control.data)}`);
+    check(
+      'control: within-caps request DOES reach the forward path (502)',
+      control.status === 502,
+      `status ${control.status}`
+    );
+  } else {
+    console.log('  (skipped kill-upstream proof — BASE_NOUP not set)');
+  }
+
+  // --- Case 2: the previously-broken composition must now grade normally ---
+  const maxSql = `SELECT ${'a'.repeat(MAX_SQL_LENGTH - 7)}`;
+  const inter6300 = `SELECT ${'b'.repeat(6300 - 7)}`;
+  const envelopeBytes = Buffer.byteLength(
+    JSON.stringify({ milestone: 'basic', sql: maxSql, intermediate_sql: inter6300 })
+  );
+  console.log(
+    `\n  case 2: sql=${maxSql.length} chars (at cap), intermediate_sql=${inter6300.length} chars`
+  );
+  console.log(`  forwarded envelope: ${envelopeBytes} bytes (body limit ${MAX_BODY_BYTES})`);
+
+  const c2 = await gradeTo(base, {
+    milestone: 'basic',
+    sql: maxSql,
+    intermediate_sql: inter6300,
+  });
+  console.log(`  ${base}/api/grade -> ${c2.status} ${JSON.stringify(c2.data).slice(0, 140)}`);
+
+  check('case 2 is NOT a 400 length rejection', c2.status !== 400, `status ${c2.status}`);
+  check('case 2 is NOT a 413', c2.status !== 413, `status ${c2.status}`);
+  check('case 2 returned 200', c2.status === 200, `status ${c2.status}`);
+  check(
+    'case 2 produced a real grading outcome, not a size/length error',
+    c2.data &&
+      c2.data.error !== 'Query is too long for this environment.' &&
+      c2.data.error !== 'Intermediate query is too long for this environment.' &&
+      c2.data.error !== 'Request body too large.',
+    JSON.stringify(c2.data && c2.data.error).slice(0, 90)
+  );
+}
+
 async function main() {
   console.log(`\n=== Hardening test — BFF ${BASE}, execution service ${EXEC} ===`);
+  console.log(`    MAX_SQL_LENGTH=${MAX_SQL_LENGTH}  MAX_BODY_BYTES=${MAX_BODY_BYTES}`);
 
   await testRateLimit();
   await testLengthCap(process.env.BASE_B || BASE);
   await testExecBodyLimit();
   await testHealth();
+  await testLimitComposition(process.env.BASE_B || BASE);
+  await testIntermediateSqlCap(process.env.BASE_B || BASE, process.env.BASE_NOUP);
 
   console.log(`\n=== RESULT: ${passed} passed, ${failed} failed ===\n`);
   process.exit(failed === 0 ? 0 : 1);

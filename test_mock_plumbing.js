@@ -4,8 +4,11 @@
  * Mock-mode plumbing test for the migrated /api/chat/message handler.
  *
  * Run against a server started with MOCK_CLAUDE=true (so callClaude() is stubbed
- * — no Anthropic key needed) and PULSEPOINT_API_BASE_URL pointed at the live
- * execution service (so the milestone /grade reuse is genuine). This does NOT
+ * — no Anthropic key needed) AND PULSEPOINT_API_BASE_URL pointed at the MOCK
+ * upstream (mock/upstream.js) — NOT the live execution service. This test's
+ * fixtures (passingSql, DROP TABLE) are written specifically for the mock's
+ * grading rule (pass iff SQL contains "correct"); running against the real
+ * execution service will cause spurious failures. This does NOT
  * validate prompt quality; it verifies the non-LLM plumbing of the migration:
  * routing, the in-memory conversation Map, crypto.randomUUID() ids, the screening
  * `problem` field, and the read-old-milestone-before-update logic.

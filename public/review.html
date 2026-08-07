@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PulsePoint Integrity Review</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <!-- Page-specific layout only — colors/fonts/table styling are reused from
+         styles.css via the shared CSS variables (--panel, --border, --muted,
+         etc.), not redefined here. -->
+    <style>
+      .review-main {
+        flex: 1;
+        overflow: auto;
+        padding: 20px 24px;
+        max-width: 1000px;
+        margin: 0 auto;
+        width: 100%;
+      }
+
+      .review-status-line {
+        color: var(--muted);
+        font-size: 13px;
+        margin-bottom: 20px;
+      }
+
+      .review-cid {
+        color: var(--muted);
+        font-size: 13px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+
+      .section {
+        margin-bottom: 28px;
+      }
+
+      .section h2 {
+        font-size: 14px;
+        text-transform: uppercase;
+        letter-spacing: 0.6px;
+        color: var(--muted);
+        margin: 0 0 10px 0;
+      }
+
+      .empty-state {
+        color: var(--muted);
+        font-style: italic;
+        font-size: 13px;
+        padding: 10px 0;
+      }
+
+      .stat-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+
+      .stat-block {
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 10px 16px;
+        min-width: 140px;
+      }
+
+      .stat-label {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        color: var(--muted);
+        margin-bottom: 4px;
+      }
+
+      .stat-value {
+        font-size: 18px;
+        font-weight: 700;
+      }
+
+      .badge-bulk {
+        display: inline-block;
+        font-size: 11px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        color: #fbbf24;
+        background: rgba(217, 119, 6, 0.15);
+        border: 1px solid var(--warn);
+        border-radius: 6px;
+        padding: 3px 8px;
+      }
+
+      .verdict-summary-line {
+        color: var(--text);
+        font-size: 13px;
+        margin-bottom: 12px;
+      }
+
+      .verdict-summary-line .count-genuine {
+        color: #4ade80;
+      }
+
+      .verdict-summary-line .count-ai_leaning {
+        color: #f87171;
+      }
+
+      .detail-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .detail-item {
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 8px 12px;
+        font-size: 13px;
+      }
+
+      .load-message {
+        color: var(--muted);
+        font-size: 14px;
+        padding: 20px 0;
+      }
+
+      .load-message.error {
+        color: var(--error-text);
+      }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <h1>PulsePoint Integrity Review</h1>
+      <span id="cid-display" class="review-cid"></span>
+    </header>
+
+    <main class="review-main">
+      <div id="load-message" class="load-message"></div>
+      <div id="review-content" style="display: none">
+        <div id="status-line" class="review-status-line"></div>
+
+        <section class="section">
+          <h2>Submissions</h2>
+          <div id="submissions-content"></div>
+        </section>
+
+        <section class="section">
+          <h2>Behavioral Totals</h2>
+          <div id="behavioral-content" class="stat-row"></div>
+        </section>
+
+        <section class="section">
+          <h2>Screening Pushback Signals</h2>
+          <div id="pushback-summary-line" class="verdict-summary-line"></div>
+          <div id="pushback-detail-content"></div>
+        </section>
+      </div>
+    </main>
+
+    <script src="/review.js"></script>
+  </body>
+</html>

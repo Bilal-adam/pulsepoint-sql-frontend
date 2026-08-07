@@ -10,12 +10,31 @@
  * This does NOT touch grading logic, AI-use detection, chat/interview logic,
  * or any existing baseline behavior.
  *
- * Usage:
- *   BASE=http://127.0.0.1:3000 EXEC=http://127.0.0.1:8000 \
+ * Usage: requires up to FOUR separate running instances — this test does not
+ * spin them up itself. Each BFF instance must be started with a per-IP limit
+ * of 30/min (the default) and MAX_SQL_LENGTH of 10000 (the default).
+ *
+ *   BASE=http://127.0.0.1:3000 \
+ *   BASE_B=http://127.0.0.1:3001 \
+ *   BASE_NOUP=http://127.0.0.1:3002 \
+ *   EXEC=http://127.0.0.1:8000 \
  *   PULSEPOINT_API_KEY=<key> node test_hardening.js
  *
- * The BFF under test must be started with a per-IP limit of 30/min (the
- * default) and MAX_SQL_LENGTH of 10000 (the default).
+ *   BASE          — the primary instance. Test A intentionally exhausts its
+ *                    own per-IP rate limiter (31 rapid /api/run calls).
+ *   BASE_B        — a SEPARATE, freshly-started instance with an untouched
+ *                    rate limiter, required for Tests B/E/F. Falls back to
+ *                    BASE if unset — which makes Tests B/E/F see false
+ *                    failures from Test A's already-exhausted limiter.
+ *   BASE_NOUP     — a third instance whose PULSEPOINT_API_BASE_URL points at
+ *                    an unreachable address, required for Test F's
+ *                    kill-upstream proof. If unset, that check is silently
+ *                    SKIPPED (not failed), which understates the total
+ *                    assertion count.
+ *   EXEC          — the real local execution service (uvicorn), required for
+ *                    Test C's body-size limit check — only the real Python
+ *                    service enforces PULSEPOINT_MAX_BODY_BYTES; the JS mock
+ *                    upstream does not.
  */
 
 const BASE = process.env.BASE || 'http://127.0.0.1:3000';

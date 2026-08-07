@@ -339,14 +339,16 @@ app.post('/api/run', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
   }
 
   try {
-    const { body } = await forwardToUpstream('/run', { sql });
+    const { status, body } = await forwardToUpstream('/run', { sql });
     // /run response passes through unchanged EXCEPT that a "blocked" result has
     // its guardrail-specific error replaced with the generic BLOCKED_MESSAGE so
     // the real reason never reaches the client. query_error keeps its real error.
+    // The real upstream HTTP status is now forwarded too (previously always 200,
+    // which silently masked upstream auth/server failures — see handoff notes).
     if (body.status === 'blocked') {
-      return res.json({ ...body, error: BLOCKED_MESSAGE });
+      return res.status(status).json({ ...body, error: BLOCKED_MESSAGE });
     }
-    return res.json(body);
+    return res.status(status).json(body);
   } catch (err) {
     console.error('[/api/run] upstream request failed:', err);
     return res.status(502).json({
@@ -496,7 +498,7 @@ app.post('/api/grade', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
   const behavior = computeBehaviorSignal(run_log, page_load_timestamp, sql);
 
   try {
-    const { body } = await forwardToUpstream('/grade', payload);
+    const { status, body } = await forwardToUpstream('/grade', payload);
 
     // Log the FULL upstream response server-side for debugging — this contains
     // the diff detail / expected values that must stay server-side only.
@@ -620,7 +622,7 @@ app.post('/api/grade', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
       await saveSession(conversation_id, session);
     }
 
-    return res.json(response);
+    return res.status(status).json(response);
   } catch (err) {
     console.error('[/api/grade] upstream request failed:', err);
     return res.status(502).json({

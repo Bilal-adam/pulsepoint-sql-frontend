@@ -628,9 +628,80 @@ function generateChatUserId() {
 
 const difyUserId = generateChatUserId();
 
-// Dify conversation id: "" tells the backend/Dify to start a new conversation;
-// updated from each response so the thread continues across turns.
-let chatConversationId = '';
+// Server-generated session id, carried in the URL as ?cid=. "" tells the
+// backend to start a new conversation; updated from each response so the thread
+// continues across turns, and now also seeded from the URL so a reload or a
+// server cold start resumes the same session instead of silently restarting it.
+//
+// Deliberately NOT stored in localStorage/sessionStorage: session state has to
+// stay server-verifiable for integrity purposes, never client-editable.
+let chatConversationId =
+  new URLSearchParams(window.location.search).get('cid') || '';
+
+// Append/replace ?cid= without reloading, so the candidate can refresh or
+// reopen the tab and land back in the same session.
+function setSessionIdInUrl(cid) {
+  const url = new URL(window.location.href);
+  url.searchParams.set('cid', cid);
+  window.history.replaceState({}, '', url.toString());
+}
+
+async function createSession(stage) {
+  const res = await fetch('/api/session/new', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ stage }),
+  });
+  const data = await res.json();
+  return (data && data.conversation_id) || '';
+}
+
+// Returns the stored session when one was rehydrated, otherwise null after
+// minting a fresh one. Never throws: a failure here must not block the page.
+async function bootstrapSession() {
+  const stage = IS_SCREENING ? 'screening' : 'milestone';
+
+  if (chatConversationId) {
+    try {
+      const res = await fetch(
+        `/api/session/${encodeURIComponent(chatConversationId)}`
+      );
+      const data = await res.json();
+      if (data && data.exists) return data;
+    } catch (_e) {
+      // Fall through and start fresh rather than stranding the candidate.
+    }
+  }
+
+  try {
+    chatConversationId = await createSession(stage);
+    if (chatConversationId) setSessionIdInUrl(chatConversationId);
+  } catch (_e) {
+    // Leave chatConversationId as-is; the chat handler still mints one on its
+    // first turn, so the interview degrades to pre-persistence behavior.
+  }
+  return null;
+}
+
+// Replay a stored transcript into the chat pane. The synthetic empty "start"
+// turn is skipped so the restored view matches what the candidate actually saw.
+function rehydrateChatTranscript(session) {
+  const messages = (session && session.messages) || [];
+  for (const m of messages) {
+    if (!m || typeof m.content !== 'string') continue;
+    if (m.role === 'user' && m.content === '') continue;
+    appendChatMessage(m.content, m.role === 'user' ? 'user' : 'bot');
+  }
+  return messages.length > 0;
+}
+
+// Restore the milestone dropdown to the session's authoritative position, so a
+// candidate who had advanced does not reappear at "basic" after a cold start.
+function rehydrateMilestone(session) {
+  if (!session || !VALID_MILESTONES.includes(session.currentMilestone)) return;
+  const el = document.getElementById('milestone-select');
+  if (el) el.value = session.currentMilestone;
+}
 
 const chatHistoryEl = document.getElementById('chat-history');
 const chatInputEl = document.getElementById('chat-input');
@@ -723,8 +794,25 @@ if (chatHistoryEl && chatInputEl && chatSendBtn) {
     }
   });
 
-  // Kick off the bot's opening message on load: an empty message is the
-  // backend's "start" trigger, so the candidate sees the greeting/task without
-  // having to type first.
-  sendChatMessage('', false);
+  // Resolve the session BEFORE the opening turn. If a prior session was
+  // rehydrated we replay its transcript instead of firing the "start" trigger
+  // again — otherwise a reload would append a duplicate opening message and
+  // desynchronize the stored transcript from what the candidate sees.
+  setChatBusy(true);
+  bootstrapSession()
+    .then((restored) => {
+      const hadTranscript = restored ? rehydrateChatTranscript(restored) : false;
+      if (restored) rehydrateMilestone(restored);
+      setChatBusy(false);
+      if (!hadTranscript) {
+        // Fresh session (or an empty one): kick off the bot's opening message.
+        // An empty message is the backend's "start" trigger, so the candidate
+        // sees the greeting/task without having to type first.
+        sendChatMessage('', false);
+      }
+    })
+    .catch(() => {
+      setChatBusy(false);
+      sendChatMessage('', false);
+    });
 }

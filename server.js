@@ -1,5 +1,18 @@
 'use strict';
 
+// Load .env into process.env before anything else reads it. Local dev only —
+// in production (Render) real env vars are injected directly into the
+// process, so this is a no-op there. Guarded: a missing/unreadable .env is
+// fine locally too, so it's silently ignored rather than crashing startup.
+if (process.env.NODE_ENV !== 'production') {
+  try {
+    process.loadEnvFile('.env');
+  } catch (err) {
+    // .env not present or unreadable — fine locally, and irrelevant in production
+    // where Render injects real env vars directly into the process.
+  }
+}
+
 /**
  * PulsePoint SQL frontend — BFF (backend-for-frontend) server.
  *
@@ -101,6 +114,79 @@ if (!ANTHROPIC_API_KEY) {
 // can hand the candidate a link to the practice SQL editor. Overridable per deploy.
 const FRONTEND_BASE_URL =
   process.env.FRONTEND_BASE_URL || 'https://pulsepoint-sql-frontend.onrender.com';
+
+// ---------------------------------------------------------------------------
+// Session persistence — Upstash Redis over its REST API.
+//
+// Sessions currently live only in a module-level Map, so a process restart or a
+// Render free-tier cold start silently drops a candidate mid-interview. These
+// wrappers back that state with Redis. They are deliberately fail-soft: if
+// Redis is unconfigured or unreachable, every call returns null/false and the
+// caller falls back to in-memory behavior rather than erroring. Losing
+// persistence degrades the experience; throwing would end the interview.
+//
+// The token is server-side only and is NEVER shipped to the browser.
+// ---------------------------------------------------------------------------
+const UPSTASH_REDIS_REST_URL = (process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '');
+const UPSTASH_REDIS_REST_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || '';
+const SESSION_TTL_SECONDS = Number(process.env.SESSION_TTL_SECONDS || 604800);
+
+function redisConfigured() {
+  return Boolean(UPSTASH_REDIS_REST_URL && UPSTASH_REDIS_REST_TOKEN);
+}
+
+// Read a JSON value by key. Returns the parsed object, or null when the key is
+// absent, expired, unparseable, or Redis is unavailable.
+async function redisGet(key) {
+  if (!redisConfigured()) return null;
+  try {
+    const res = await fetch(`${UPSTASH_REDIS_REST_URL}/get/${encodeURIComponent(key)}`, {
+      headers: { Authorization: `Bearer ${UPSTASH_REDIS_REST_TOKEN}` },
+    });
+    if (!res.ok) {
+      console.warn(`[redis] GET ${key} failed: HTTP ${res.status}`);
+      return null;
+    }
+    const body = await res.json();
+    if (body.result === null || body.result === undefined) return null;
+    return typeof body.result === 'string' ? JSON.parse(body.result) : body.result;
+  } catch (err) {
+    console.warn(`[redis] GET ${key} error: ${err.message}`);
+    return null;
+  }
+}
+
+// Write a JSON value with a TTL. Returns true on success, false otherwise.
+async function redisSet(key, value, ttlSeconds = SESSION_TTL_SECONDS) {
+  if (!redisConfigured()) return false;
+  try {
+    const payload = typeof value === 'string' ? value : JSON.stringify(value);
+    const res = await fetch(
+      `${UPSTASH_REDIS_REST_URL}/set/${encodeURIComponent(key)}?EX=${ttlSeconds}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${UPSTASH_REDIS_REST_TOKEN}`,
+          'Content-Type': 'text/plain',
+        },
+        body: payload,
+      }
+    );
+    if (!res.ok) {
+      console.warn(`[redis] SET ${key} failed: HTTP ${res.status}`);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    console.warn(`[redis] SET ${key} error: ${err.message}`);
+    return false;
+  }
+}
+
+// Server-generated session id. Never accepted from the client unverified.
+function generateSid() {
+  return crypto.randomUUID();
+}
 
 // Normalize base URL so we can safely append paths regardless of trailing slash.
 function upstreamUrl(pathname) {
@@ -383,8 +469,18 @@ app.post('/api/grade', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
   // is authoritative — the editor Submit is now the single grading/advancement
   // path, so the client-sent `milestone` is only a fallback for direct API
   // callers (test_grading.py, concurrency_test.py) that pass no conversation_id.
-  const session =
-    typeof conversation_id === 'string' ? conversations.get(conversation_id) : undefined;
+  //
+  // Graceful fallback: a conversation_id that is absent from both cache and
+  // Redis (expired TTL, or Redis unreachable after a cold start) is rebuilt as
+  // a fresh session under that same id rather than erroring, so the candidate
+  // keeps working. A request with NO conversation_id stays sessionless — that
+  // is the direct-API path and its response shape must not change.
+  let session = await loadSession(conversation_id);
+  if (!session && typeof conversation_id === 'string' && conversation_id) {
+    console.log(`[session] ${conversation_id} not found; creating a fresh session for it`);
+    session = newSessionObject('milestone');
+    await saveSession(conversation_id, session);
+  }
   const effectiveMilestone = session ? session.currentMilestone : milestone;
 
   // Build the upstream payload. Only include intermediate_sql when provided.
@@ -518,6 +614,12 @@ app.post('/api/grade', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
       response.milestone = session.currentMilestone;
     }
 
+    // Persist every mutation this handler made (behavioralSignals, milestone
+    // advance, failToneIndex rotation, relay transcript) before responding.
+    if (session) {
+      await saveSession(conversation_id, session);
+    }
+
     return res.json(response);
   } catch (err) {
     console.error('[/api/grade] upstream request failed:', err);
@@ -562,35 +664,71 @@ app.post('/api/log-screening-behavior', (req, res) => {
 // The interview logic that used to live in Dify's node-graph now runs here and
 // calls Anthropic's API directly. State lives in a single module-level Map,
 // keyed by a server-generated conversation_id (crypto.randomUUID()). Nothing is
-// persisted across process restarts — this mirrors an ephemeral chat session.
+// persisted across process restarts when Redis is configured (see redisGet /
+// redisSet above). The Map below is a write-through CACHE, not the source of
+// truth: a restart or Render cold start empties it, and the next request
+// rehydrates from Redis. With Redis unconfigured the Map is all there is, and
+// behavior is byte-for-byte what it was before persistence was added.
 // ---------------------------------------------------------------------------
 const conversations = new Map();
+
+function sessionKey(id) {
+  return `session:${id}`;
+}
+
+// The canonical shape of a session. Kept in one place so /api/session/new, the
+// chat handler, and the graceful-fallback paths cannot drift apart.
+function newSessionObject(stage) {
+  return {
+    stage,
+    createdAt: new Date().toISOString(),
+    messages: [],
+    // screening-only:
+    problemChoice: null,
+    // milestone-only:
+    currentMilestone: 'basic',
+    // Advisory behavioral integrity signals (paste + focus-loss), appended by
+    // /api/grade (batched) and /api/track-event (beacon). Never affects grading.
+    behavioralSignals: [],
+    // Rotation position into FAIL_TONE_VARIANTS, so this candidate's
+    // consecutive failed submissions never repeat the same next-step sentence.
+    failToneIndex: 0,
+  };
+}
+
+// Read a session: cache first, then Redis. Populates the cache on a Redis hit
+// so a rehydrated session behaves exactly like one that never left memory.
+async function loadSession(id) {
+  if (typeof id !== 'string' || !id) return undefined;
+  const cached = conversations.get(id);
+  if (cached) return cached;
+  const stored = await redisGet(sessionKey(id));
+  if (stored) {
+    conversations.set(id, stored);
+    return stored;
+  }
+  return undefined;
+}
+
+// Write a session through to Redis. The cache write always happens; the Redis
+// write is best-effort so a Redis outage degrades persistence without failing
+// the candidate's request.
+async function saveSession(id, session) {
+  conversations.set(id, session);
+  await redisSet(sessionKey(id), session);
+}
 
 // Look up an existing session by id, or create a fresh stage-appropriate one.
 // Defensive: if the stored session's stage doesn't match the requested stage,
 // we treat the id as invalid and start over (returns a new id to the client).
-function getOrCreateChatSession(conversationId, stage) {
+async function getOrCreateChatSession(conversationId, stage) {
   let id = typeof conversationId === 'string' ? conversationId : '';
-  let session = id ? conversations.get(id) : undefined;
+  let session = id ? await loadSession(id) : undefined;
 
   if (!session || session.stage !== stage) {
-    id = crypto.randomUUID();
-    session = {
-      stage,
-      createdAt: new Date().toISOString(),
-      messages: [],
-      // screening-only:
-      problemChoice: null,
-      // milestone-only:
-      currentMilestone: 'basic',
-      // Advisory behavioral integrity signals (paste + focus-loss), appended by
-      // /api/grade (batched) and /api/track-event (beacon). Never affects grading.
-      behavioralSignals: [],
-      // Rotation position into FAIL_TONE_VARIANTS, so this candidate's
-      // consecutive failed submissions never repeat the same next-step sentence.
-      failToneIndex: 0,
-    };
-    conversations.set(id, session);
+    id = generateSid();
+    session = newSessionObject(stage);
+    await saveSession(id, session);
   }
 
   return { id, session };
@@ -1111,7 +1249,7 @@ app.post('/api/chat/message', async (req, res) => {
   const stage = body.stage === 'screening' ? 'screening' : 'milestone';
 
   // Look up or create the session (creates fresh + new id on unknown/mismatched id).
-  const { id: conversationId, session } = getOrCreateChatSession(
+  const { id: conversationId, session } = await getOrCreateChatSession(
     body.conversation_id,
     stage
   );
@@ -1171,6 +1309,9 @@ app.post('/api/chat/message', async (req, res) => {
 
     // Record the assistant turn and return the minimal client surface.
     session.messages.push({ role: 'assistant', content: answer });
+    // Persist the mutated session before responding, so a restart between this
+    // turn and the next does not lose the transcript or milestone position.
+    await saveSession(conversationId, session);
     return res.json({ answer: answer ?? '', conversation_id: conversationId });
   } catch (err) {
     console.error('[/api/chat/message] interview turn failed:', err);
@@ -1190,14 +1331,59 @@ app.post('/api/chat/message', async (req, res) => {
 // returns 200 with no body, even for an unknown/absent conversation_id, since
 // sendBeacon cannot handle a meaningful error response anyway.
 // ---------------------------------------------------------------------------
-app.post('/api/track-event', (req, res) => {
+app.post('/api/track-event', async (req, res) => {
   const { conversation_id, event } = req.body || {};
-  const session =
-    typeof conversation_id === 'string' ? conversations.get(conversation_id) : undefined;
+  const session = await loadSession(conversation_id);
   if (session && event !== undefined) {
     session.behavioralSignals.push(event);
+    await saveSession(conversation_id, session);
   }
   return res.sendStatus(200);
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/session/new — mint a session up front, before any chat turn.
+//
+// The practice-editor link opens a page with no session identity of its own, so
+// the editor bootstraps one here and carries it in ?cid=. Body: { stage } —
+// 'screening' or 'milestone' (defaults to 'milestone', the editor's own track).
+// ---------------------------------------------------------------------------
+app.post('/api/session/new', async (req, res) => {
+  const requested = (req.body || {}).stage;
+  const stage = requested === 'screening' ? 'screening' : 'milestone';
+  const id = generateSid();
+  const session = newSessionObject(stage);
+  await saveSession(id, session);
+  console.log(`[session] created ${id} (stage=${stage}, redis=${redisConfigured()})`);
+  return res.json({ conversation_id: id, stage });
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/session/:cid — full stored session, for client rehydration after a
+// reload or a cold start. Returns { exists: false } for an unknown or expired
+// id rather than 404ing, so the client can transparently start fresh.
+//
+// This returns the candidate's own transcript and progress only. It carries no
+// answer-key data: grading detail (final_report / intermediate_diagnostic) is
+// stripped in /api/grade and never stored on the session.
+// ---------------------------------------------------------------------------
+app.get('/api/session/:cid', async (req, res) => {
+  const id = req.params.cid;
+  const session = await loadSession(id);
+  if (!session) {
+    return res.json({ exists: false });
+  }
+  return res.json({
+    exists: true,
+    conversation_id: id,
+    stage: session.stage,
+    createdAt: session.createdAt,
+    problemChoice: session.problemChoice ?? null,
+    currentMilestone: session.currentMilestone,
+    behavioralSignals: session.behavioralSignals ?? [],
+    failToneIndex: session.failToneIndex ?? 0,
+    messages: session.messages ?? [],
+  });
 });
 
 // Mock-only introspection endpoint: exposes a conversation's internal session
@@ -1205,8 +1391,8 @@ app.post('/api/track-event', (req, res) => {
 // milestone transitions directly. Registered ONLY under MOCK_CLAUDE so it can
 // never leak session internals in a real deployment.
 if (process.env.MOCK_CLAUDE === 'true') {
-  app.get('/api/chat/_debug/:id', (req, res) => {
-    const session = conversations.get(req.params.id);
+  app.get('/api/chat/_debug/:id', async (req, res) => {
+    const session = await loadSession(req.params.id);
     if (!session) return res.status(404).json({ found: false });
     return res.json({ found: true, id: req.params.id, ...session });
   });

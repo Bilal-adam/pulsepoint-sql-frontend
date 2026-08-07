@@ -548,6 +548,22 @@ app.post('/api/grade', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
         session.behavioralSignals.push({ source: 'grade', ...behavioral_signals });
       }
 
+      // Persist the run-cadence signal computed above (previously only
+      // console.log'd and discarded) so it survives for the summary endpoint.
+      session.runSignals.push({
+        source: 'grade',
+        stage: session.stage,
+        milestone: effectiveMilestone,
+        overall: body.overall ?? null,
+        timestamp: new Date().toISOString(),
+        num_runs: behavior.num_runs,
+        first_run_length: behavior.first_run_length,
+        final_length: behavior.final_length,
+        growth_ratio: behavior.growth_ratio,
+        time_to_first_run_seconds: behavior.time_to_first_run_seconds,
+        bulk_pattern: behavior.bulk_pattern,
+      });
+
       const oldMilestone = session.currentMilestone;
 
       if (body.overall === 'pass') {
@@ -640,8 +656,8 @@ app.post('/api/grade', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
 // the computed metrics NEVER affect anything returned to the candidate, and this
 // endpoint returns only { ok: true } (never any of the computed metrics).
 // ---------------------------------------------------------------------------
-app.post('/api/log-screening-behavior', (req, res) => {
-  const { stage, problem, sql, run_log, page_load_timestamp } = req.body || {};
+app.post('/api/log-screening-behavior', async (req, res) => {
+  const { stage, problem, sql, run_log, page_load_timestamp, conversation_id } = req.body || {};
   // Reuse the existing behavioral-signal computation — do not duplicate it.
   const behavior = computeBehaviorSignal(run_log, page_load_timestamp, sql);
   console.log(
@@ -657,6 +673,28 @@ app.post('/api/log-screening-behavior', (req, res) => {
       bulk_pattern: behavior.bulk_pattern,
     })
   );
+
+  // Best-effort persistence, matching /api/track-event's graceful pattern: an
+  // unknown/absent conversation_id is not an error — this fires on every Run
+  // click and a session may not exist yet the very first time.
+  const session = await loadSession(conversation_id);
+  if (session) {
+    session.runSignals.push({
+      source: 'screening',
+      stage: session.stage,
+      problem: problem || null,
+      overall: null,
+      timestamp: new Date().toISOString(),
+      num_runs: behavior.num_runs,
+      first_run_length: behavior.first_run_length,
+      final_length: behavior.final_length,
+      growth_ratio: behavior.growth_ratio,
+      time_to_first_run_seconds: behavior.time_to_first_run_seconds,
+      bulk_pattern: behavior.bulk_pattern,
+    });
+    await saveSession(conversation_id, session);
+  }
+
   return res.json({ ok: true });
 });
 
@@ -692,6 +730,12 @@ function newSessionObject(stage) {
     // Advisory behavioral integrity signals (paste + focus-loss), appended by
     // /api/grade (batched) and /api/track-event (beacon). Never affects grading.
     behavioralSignals: [],
+    // Advisory run-cadence / bulk-vs-iterative signal (from computeBehaviorSignal),
+    // one entry per submission or screening Run-click log. Previously computed
+    // and only ever console.log'd, then discarded — now persisted so a reviewer
+    // can retrieve it via GET /api/session/:id/integrity-summary. Never affects
+    // grading.
+    runSignals: [],
     // Rotation position into FAIL_TONE_VARIANTS, so this candidate's
     // consecutive failed submissions never repeat the same next-step sentence.
     failToneIndex: 0,
@@ -1341,6 +1385,59 @@ app.post('/api/track-event', async (req, res) => {
     await saveSession(conversation_id, session);
   }
   return res.sendStatus(200);
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/session/:conversation_id/integrity-summary — consolidated,
+// human-readable advisory integrity report. Combines:
+//   - runSignals: per-submission bulk-vs-iterative build pattern
+//   - behavioralSignals: paste + tab/focus-loss telemetry
+// Read-only, advisory-only, never called by the candidate-facing UI, never
+// affects grading. Unknown conversation_id -> 404 (never leaks raw session).
+// ---------------------------------------------------------------------------
+app.get('/api/session/:conversation_id/integrity-summary', async (req, res) => {
+  const { conversation_id } = req.params;
+  const session = await loadSession(conversation_id);
+  if (!session) {
+    return res.status(404).json({ error: 'No session found for that conversation_id.' });
+  }
+
+  const runSignals = Array.isArray(session.runSignals) ? session.runSignals : [];
+  const behavioralSignals = Array.isArray(session.behavioralSignals) ? session.behavioralSignals : [];
+
+  const sum = (arr, key) => arr.reduce((s, e) => s + (typeof e[key] === 'number' ? e[key] : 0), 0);
+  const totalPasteEvents = behavioralSignals.reduce(
+    (s, e) => s + (Array.isArray(e.pasteEvents) ? e.pasteEvents.length : 0), 0
+  );
+
+  return res.json({
+    conversation_id,
+    stage: session.stage,
+    current_milestone: session.stage === 'milestone' ? session.currentMilestone : null,
+    created_at: session.createdAt,
+    submissions: runSignals.map((r) => ({
+      source: r.source,
+      milestone: r.milestone ?? null,
+      problem: r.problem ?? null,
+      overall: r.overall ?? null,
+      timestamp: r.timestamp,
+      num_runs: r.num_runs,
+      growth_ratio: r.growth_ratio,
+      time_to_first_run_seconds: r.time_to_first_run_seconds,
+      bulk_pattern: r.bulk_pattern,
+    })),
+    paste_summary: {
+      total_paste_events: totalPasteEvents,
+      total_pasted_chars: sum(behavioralSignals, 'totalPastedChars'),
+      total_typed_chars: sum(behavioralSignals, 'totalTypedChars'),
+    },
+    focus_summary: {
+      total_blur_events: sum(behavioralSignals, 'blurCount'),
+      total_blur_ms: sum(behavioralSignals, 'totalBlurMs'),
+    },
+    total_submissions: runSignals.length,
+    submissions_with_bulk_pattern: runSignals.filter((r) => r.bulk_pattern).length,
+  });
 });
 
 // ---------------------------------------------------------------------------

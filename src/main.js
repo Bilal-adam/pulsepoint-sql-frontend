@@ -458,6 +458,7 @@ function logScreeningBehavior() {
         sql: getSql(),
         run_log: runLog,
         page_load_timestamp: pageLoadTimestamp,
+        conversation_id: chatConversationId,
       }),
     }).catch(() => {});
   } catch (err) {

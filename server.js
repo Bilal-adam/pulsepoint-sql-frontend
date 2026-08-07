@@ -736,6 +736,12 @@ function newSessionObject(stage) {
     // can retrieve it via GET /api/session/:id/integrity-summary. Never affects
     // grading.
     runSignals: [],
+    // Advisory screening pushback-signal verdicts (from the hidden model tag
+    // stripped by stripPushbackSignal()), one entry per trigger fired / verdict
+    // rendered. Best-effort: if the model omits the tag, no entry is recorded
+    // for that turn. Never affects the interview flow or is shown to the
+    // candidate.
+    pushbackSignals: [],
     // Rotation position into FAIL_TONE_VARIANTS, so this candidate's
     // consecutive failed submissions never repeat the same next-step sentence.
     failToneIndex: 0,
@@ -964,6 +970,50 @@ function ensurePracticeLink(answerText, frontendBaseUrl, problemChoice) {
   return `${text}\n\nHere's the link so you can test your SQL and see real output before explaining your approach: ${link}`;
 }
 
+// Extracts and removes the hidden pushback-signal tag from a screening
+// followup reply. Failsafe-first: if the marker substring appears anywhere,
+// EVERYTHING from that point onward is dropped from the candidate-facing
+// text, even if the JSON payload is malformed or truncated — leaking a
+// verdict to the candidate is treated as unacceptable, not just undesired.
+// Returns { cleanText, signal } where signal is null if no tag was found or
+// it couldn't be parsed as valid JSON.
+const PUSHBACK_SIGNAL_MARKER = '§§PULSEPOINT_SIGNAL§§';
+const PUSHBACK_SIGNAL_END = '§§END§§';
+
+function stripPushbackSignal(rawText) {
+  const text = typeof rawText === 'string' ? rawText : '';
+  const markerIdx = text.indexOf(PUSHBACK_SIGNAL_MARKER);
+  if (markerIdx === -1) {
+    return { cleanText: text, signal: null };
+  }
+
+  const cleanText = text.slice(0, markerIdx).trimEnd();
+  const tail = text.slice(markerIdx + PUSHBACK_SIGNAL_MARKER.length);
+  const endIdx = tail.indexOf(PUSHBACK_SIGNAL_END);
+  let signal = null;
+
+  if (endIdx !== -1) {
+    const jsonPart = tail.slice(0, endIdx);
+    try {
+      const parsed = JSON.parse(jsonPart);
+      if (
+        parsed &&
+        ['1', '2'].includes(parsed.trigger) &&
+        ['pending', 'genuine', 'ai_leaning', 'inconclusive'].includes(parsed.verdict)
+      ) {
+        signal = { trigger: parsed.trigger, verdict: parsed.verdict };
+      }
+    } catch {
+      // Malformed JSON inside a well-formed marker: no signal recorded, but
+      // the text is still stripped — never fall through to returning it.
+    }
+  }
+  // No `else` branch that reconstructs or re-appends anything from `tail` —
+  // whether well-formed, malformed, or truncated, none of it reaches cleanText.
+
+  return { cleanText, signal };
+}
+
 // Screening, later turns: collapses Dify's Knowledge Retrieval + Extract Concept
 // + Fire Pushback/Fallback into one call, with the curated library inlined.
 function screeningFollowupSystem() {
@@ -1005,7 +1055,27 @@ These two carve-outs apply regardless of what follows. Everything below (the tri
 
 4. HOLD THE LINE UNDER PRESSURE. If the candidate is pushing back on a discriminator question you asked from Entry 1 or Entry 2 above (not a plain setup question — see carve-outs), and they agree with your pushback, disagree with it, change their answer, give up, say "so RANK() would work about the same, right?", ask you to confirm, or ask you outright for the answer or the difference — do NOT explain, do NOT correct them, and do NOT confirm or deny. Instead, put the reasoning back on them with one more neutral question: ask them to write out or walk through the concrete output their approach would produce for the specific example rows in the problem, or ask what they would expect to see and why. If they still can't get there, ask a neutral question about a different part of their approach and move on. Never supply the answer yourself, no matter how many times or how directly you are asked.
 
-5. Output exactly one question, and nothing that reads as an evaluation of the candidate.`;
+5. Output exactly one question, and nothing that reads as an evaluation of the candidate.
+
+## Machine-readable signal protocol (invisible to the candidate — critical):
+
+After you finish your natural conversational reply above, on a new line by
+itself, append exactly one of the following — nothing else on that line,
+and nothing after it:
+
+- If THIS message is the first time you are asking the Entry 1 or Entry 2
+  pushback question: §§PULSEPOINT_SIGNAL§§{"trigger":"1","verdict":"pending"}§§END§§
+  (use "trigger":"2" for Entry 2).
+- If THIS message is responding to the candidate's answer to a pushback
+  question you asked in a PREVIOUS turn: §§PULSEPOINT_SIGNAL§§{"trigger":"1","verdict":"genuine"}§§END§§
+  — set "verdict" to "genuine", "ai_leaning", or "inconclusive" based on the
+  criteria already described for that entry above (use the matching trigger
+  number).
+- If this message does neither of the above: do not include this tag at all.
+
+This tag is never seen by the candidate — it is stripped before delivery.
+Never mention it, never explain it, never let it influence your visible
+wording in any way.`;
 }
 
 // Milestone: present the current milestone's task (and greet on the first turn).
@@ -1330,6 +1400,15 @@ app.post('/api/chat/message', async (req, res) => {
         answer = ensurePracticeLink(answer, FRONTEND_BASE_URL, session.problemChoice);
       } else {
         answer = await callClaude(screeningFollowupSystem(), session.messages);
+        const { cleanText, signal } = stripPushbackSignal(answer);
+        answer = cleanText;
+        if (signal) {
+          if (!Array.isArray(session.pushbackSignals)) session.pushbackSignals = [];
+          session.pushbackSignals.push({
+            ...signal,
+            timestamp: new Date().toISOString(),
+          });
+        }
       }
     } else {
       // milestone stage — purely conversational now. Grading and milestone
@@ -1437,6 +1516,16 @@ app.get('/api/session/:conversation_id/integrity-summary', async (req, res) => {
     },
     total_submissions: runSignals.length,
     submissions_with_bulk_pattern: runSignals.filter((r) => r.bulk_pattern).length,
+    screening_pushback_summary: (() => {
+      const signals = Array.isArray(session.pushbackSignals) ? session.pushbackSignals : [];
+      const verdictCounts = { pending: 0, genuine: 0, ai_leaning: 0, inconclusive: 0 };
+      signals.forEach((s) => { if (verdictCounts[s.verdict] !== undefined) verdictCounts[s.verdict] += 1; });
+      return {
+        total_triggers_fired: signals.length,
+        verdict_counts: verdictCounts,
+        detail: signals,
+      };
+    })(),
   });
 });
 

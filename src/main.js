@@ -548,6 +548,9 @@ async function handleSubmit() {
     // Server-driven side effects, present only when a chat session was attached:
     // (a) show the interviewer's relay in the chat panel with no candidate typing,
     // (b) reflect any milestone advancement in the read-only status display.
+    if (data.session_reset) {
+      appendChatMessage(SESSION_RESET_NOTICE, 'notice');
+    }
     if (typeof data.chat_message === 'string' && data.chat_message) {
       appendChatMessage(data.chat_message, 'bot');
     }
@@ -612,6 +615,15 @@ if (IS_SCREENING) {
 // project's no-browser-storage rule.
 // ---------------------------------------------------------------------------
 const CHAT_STAGE = IS_SCREENING ? 'screening' : 'milestone';
+
+// Candidate-facing text for a silent session rebuild (session_reset: true on
+// the response), shown once via appendChatMessage(..., 'notice') at the
+// moment it arrives — never persisted, never replayed by
+// rehydrateChatTranscript(). Wording differs by stage: screening has no
+// milestone concept, so it must not mention "Basic".
+const SESSION_RESET_NOTICE = IS_SCREENING
+  ? "Your session reconnected after a brief interruption — you're continuing from the start of the problem."
+  : "Your session reconnected after a brief interruption — you're continuing from the Basic milestone.";
 
 // Random per-session identifier required by Dify as its "user" field. Distinct
 // from any milestone-tracking user_id used elsewhere. Uses crypto.randomUUID()
@@ -767,6 +779,13 @@ async function sendChatMessage(message, optimistic) {
     } else {
       if (typeof data.conversation_id === 'string' && data.conversation_id) {
         chatConversationId = data.conversation_id;
+        // Keep the URL's ?cid= in sync so a refresh lands on the actual
+        // current session id, not a stale one — this matters most exactly
+        // when a reset just happened and the id changed underneath us.
+        setSessionIdInUrl(chatConversationId);
+      }
+      if (data.session_reset) {
+        appendChatMessage(SESSION_RESET_NOTICE, 'notice');
       }
       appendChatMessage(data.answer || '(no response)', 'bot');
     }

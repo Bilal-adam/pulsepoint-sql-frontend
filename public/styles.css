@@ -368,6 +368,17 @@ tbody tr:nth-child(even) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
+/* Session-reset notice: full width, neutral palette — deliberately NOT the
+   error colours used by .chat-msg-system, since a session reset is a brief
+   reconnect, not a failure, and should not read as one. */
+.chat-msg-notice {
+  align-self: stretch;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-style: italic;
+}
+
 /* Loading placeholder while awaiting a bot response. */
 .chat-msg-loading {
   align-self: flex-start;

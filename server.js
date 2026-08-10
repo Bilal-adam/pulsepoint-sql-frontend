@@ -1552,6 +1552,10 @@ app.get('/api/session/:conversation_id/integrity-summary', async (req, res) => {
         detail: signals,
       };
     })(),
+    reset_summary: {
+      count: Array.isArray(session.resetEvents) ? session.resetEvents.length : 0,
+      events: Array.isArray(session.resetEvents) ? session.resetEvents : [],
+    },
   });
 });
 

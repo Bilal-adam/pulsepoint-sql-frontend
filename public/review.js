@@ -214,6 +214,39 @@ function renderPushbackSummary(summary) {
 }
 
 // ---------------------------------------------------------------------------
+// Session resets (reset_summary) — silent session rebuilds (unknown/expired
+// conversation_id, or Redis unreachable after a cold start). Distinguishes
+// "clean signal history" (count === 0) from "signal history may be
+// incomplete due to a reset" (count > 0) — see server.js's newSessionObject.
+// ---------------------------------------------------------------------------
+function renderResetSummary(resetSummary) {
+  const container = $('reset-summary-content');
+  clearChildren(container);
+
+  const s = resetSummary || {};
+  const events = Array.isArray(s.events) ? s.events : [];
+
+  if (!s.count) {
+    container.appendChild(createEmptyState('No session resets recorded'));
+    return;
+  }
+
+  const line = document.createElement('div');
+  line.textContent = `${fmt(s.count)} session reset(s) occurred`;
+  container.appendChild(line);
+
+  const list = document.createElement('ul');
+  list.className = 'detail-list';
+  events.forEach((entry) => {
+    const li = document.createElement('li');
+    li.className = 'detail-item';
+    li.textContent = `Reset at ${fmt(entry.timestamp)}`;
+    list.appendChild(li);
+  });
+  container.appendChild(list);
+}
+
+// ---------------------------------------------------------------------------
 // Header / status line.
 // ---------------------------------------------------------------------------
 function renderHeader(cid, data) {
@@ -272,6 +305,7 @@ async function main() {
   renderSubmissions(data.submissions);
   renderBehavioralTotals(data.paste_summary, data.focus_summary);
   renderPushbackSummary(data.screening_pushback_summary);
+  renderResetSummary(data.reset_summary);
   showContent();
 }
 

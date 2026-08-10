@@ -234,6 +234,88 @@ async function main() {
   check('valid conversation_id -> 200 { ok: true } (byte-identical)', rValidId.status === 200 && rValidId.text === '{"ok":true}', `${rValidId.status} ${rValidId.text}`);
   check('all three response bodies are byte-identical', rNoId.text === rInvalidId.text && rInvalidId.text === rValidId.text, `${rNoId.text} | ${rInvalidId.text} | ${rValidId.text}`);
 
+  // -------------------------------------------------------------------------
+  // Test 6: reset_summary (silent session rebuild visibility).
+  //
+  // Only count === 0 and count === 1 are exercised here via the REAL reset
+  // code path (never by hand-editing session state) — under the current
+  // server.js, a single session's resetEvents array cannot legitimately grow
+  // past 1 entry: both reset sites (getOrCreateChatSession, /api/grade's
+  // session-rebuild fallback) always call newSessionObject() first, which
+  // resets resetEvents to [] before pushing exactly one entry. A "reset" by
+  // definition means the prior session object is gone, so there is no path
+  // where an existing resetEvents array (already holding an entry) receives
+  // a second push — a session that survives in-memory never resets again,
+  // and a session that is truly rebuilt always starts from a clean array.
+  // Confirmed with Bilal 2026-08-10: test 0/1 only, document the gap here
+  // rather than fabricate a 2-entry case or change reset semantics.
+  // -------------------------------------------------------------------------
+  console.log('\nTest 6: reset_summary reflects real resets, existing fields unaffected');
+
+  // 6a: a session that has never been reset -> reset_summary: { count: 0, events: [] }.
+  const s1b = await summary(cid1);
+  console.log('  reset_summary (never reset):', JSON.stringify(s1b.data && s1b.data.reset_summary));
+  check(
+    'never-reset session -> reset_summary.count === 0',
+    s1b.data && s1b.data.reset_summary && s1b.data.reset_summary.count === 0,
+    s1b.data && JSON.stringify(s1b.data.reset_summary)
+  );
+  check(
+    'never-reset session -> reset_summary.events is an empty array',
+    s1b.data && Array.isArray(s1b.data.reset_summary.events) && s1b.data.reset_summary.events.length === 0
+  );
+
+  // Existing fields must be byte-for-byte unaffected by the addition of
+  // reset_summary: every field asserted individually in Test 1 must still be
+  // present with the same value, and the key set (minus the new key) must be
+  // exactly what it was before this change.
+  const { reset_summary: _omit, ...s1bWithoutReset } = s1b.data;
+  const expectedKeys = [
+    'conversation_id', 'stage', 'current_milestone', 'created_at', 'submissions',
+    'paste_summary', 'focus_summary', 'total_submissions',
+    'submissions_with_bulk_pattern', 'screening_pushback_summary',
+  ].sort();
+  check(
+    'existing top-level keys unchanged (reset_summary is purely additive)',
+    JSON.stringify(Object.keys(s1bWithoutReset).sort()) === JSON.stringify(expectedKeys),
+    Object.keys(s1bWithoutReset).sort().join(',')
+  );
+  check(
+    'existing field values unchanged from Test 1\'s capture',
+    JSON.stringify(s1bWithoutReset) === JSON.stringify((() => {
+      const { reset_summary, ...rest } = s1.data;
+      return rest;
+    })())
+  );
+
+  // 6b: trigger ONE real reset via /api/grade with a never-issued
+  // conversation_id (the actual "silent session rebuild" code path), then
+  // confirm reset_summary reflects it.
+  const neverIssuedCid = `${cid1}-never-issued-${Date.now()}`;
+  const gReset = await grade({
+    conversation_id: neverIssuedCid,
+    milestone: 'basic',
+    sql: SQL_A,
+  });
+  check('grade call with never-issued conversation_id succeeded', gReset.status === 200, `status=${gReset.status}`);
+  check('grade response flags session_reset: true', gReset.data && gReset.data.session_reset === true, JSON.stringify(gReset.data));
+
+  const s6 = await summary(neverIssuedCid);
+  console.log('  reset_summary (one real reset):', JSON.stringify(s6.data && s6.data.reset_summary));
+  check('reset_summary.count === 1 after one real reset', s6.data && s6.data.reset_summary && s6.data.reset_summary.count === 1, s6.data && JSON.stringify(s6.data.reset_summary));
+  const resetEvents6 = (s6.data && s6.data.reset_summary && s6.data.reset_summary.events) || [];
+  check('reset_summary.events.length === 1', resetEvents6.length === 1, resetEvents6.length);
+  check(
+    'the single event has a timestamp field',
+    typeof resetEvents6[0]?.timestamp === 'string' && resetEvents6[0].timestamp.length > 0,
+    JSON.stringify(resetEvents6[0])
+  );
+  check(
+    'the timestamp parses as a valid date',
+    resetEvents6[0] && !Number.isNaN(new Date(resetEvents6[0].timestamp).getTime()),
+    resetEvents6[0] && resetEvents6[0].timestamp
+  );
+
   console.log(`\n=== RESULT: ${passed} passed, ${failed} failed ===\n`);
   process.exit(failed === 0 ? 0 : 1);
 }

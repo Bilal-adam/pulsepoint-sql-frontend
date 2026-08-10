@@ -478,9 +478,12 @@ app.post('/api/grade', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
   // keeps working. A request with NO conversation_id stays sessionless — that
   // is the direct-API path and its response shape must not change.
   let session = await loadSession(conversation_id);
-  if (!session && typeof conversation_id === 'string' && conversation_id) {
+  const gradeSessionWasReset =
+    !session && typeof conversation_id === 'string' && conversation_id;
+  if (gradeSessionWasReset) {
     console.log(`[session] ${conversation_id} not found; creating a fresh session for it`);
     session = newSessionObject('milestone');
+    session.resetEvents.push({ timestamp: new Date().toISOString() });
     await saveSession(conversation_id, session);
   }
   const effectiveMilestone = session ? session.currentMilestone : milestone;
@@ -632,6 +635,10 @@ app.post('/api/grade', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
       response.milestone = session.currentMilestone;
     }
 
+    if (gradeSessionWasReset) {
+      response.session_reset = true;
+    }
+
     // Persist every mutation this handler made (behavioralSignals, milestone
     // advance, failToneIndex rotation, relay transcript) before responding.
     if (session) {
@@ -745,6 +752,14 @@ function newSessionObject(stage) {
     // Rotation position into FAIL_TONE_VARIANTS, so this candidate's
     // consecutive failed submissions never repeat the same next-step sentence.
     failToneIndex: 0,
+    // Timestamps of any silent session rebuilds (unknown/expired
+    // conversation_id, or Redis unreachable after a cold start). Empty for a
+    // session that has never been rebuilt. Surfaced read-only via
+    // GET /api/session/:id/integrity-summary so a reviewer can tell "no
+    // resets, signal history is complete" apart from "signal history may be
+    // incomplete due to a reset." Never shown to or influenced by the
+    // candidate.
+    resetEvents: [],
   };
 }
 
@@ -777,13 +792,22 @@ async function getOrCreateChatSession(conversationId, stage) {
   let id = typeof conversationId === 'string' ? conversationId : '';
   let session = id ? await loadSession(id) : undefined;
 
+  // A reset is when a NON-EMPTY id was supplied but no valid session was
+  // found for it (expired/unreachable Redis, or a stage mismatch) — as
+  // opposed to an empty id, which is the ordinary "starting a brand new
+  // interview" case and must not be flagged as anything unusual.
+  const wasReset = Boolean(id) && (!session || session.stage !== stage);
+
   if (!session || session.stage !== stage) {
     id = generateSid();
     session = newSessionObject(stage);
+    if (wasReset) {
+      session.resetEvents.push({ timestamp: new Date().toISOString() });
+    }
     await saveSession(id, session);
   }
 
-  return { id, session };
+  return { id, session, wasReset };
 }
 
 // Deterministic stand-in for Claude, used ONLY when MOCK_CLAUDE==='true'. It
@@ -1365,7 +1389,7 @@ app.post('/api/chat/message', async (req, res) => {
   const stage = body.stage === 'screening' ? 'screening' : 'milestone';
 
   // Look up or create the session (creates fresh + new id on unknown/mismatched id).
-  const { id: conversationId, session } = await getOrCreateChatSession(
+  const { id: conversationId, session, wasReset } = await getOrCreateChatSession(
     body.conversation_id,
     stage
   );
@@ -1437,7 +1461,9 @@ app.post('/api/chat/message', async (req, res) => {
     // Persist the mutated session before responding, so a restart between this
     // turn and the next does not lose the transcript or milestone position.
     await saveSession(conversationId, session);
-    return res.json({ answer: answer ?? '', conversation_id: conversationId });
+    const chatResponse = { answer: answer ?? '', conversation_id: conversationId };
+    if (wasReset) chatResponse.session_reset = true;
+    return res.json(chatResponse);
   } catch (err) {
     console.error('[/api/chat/message] interview turn failed:', err);
     return res.status(502).json({

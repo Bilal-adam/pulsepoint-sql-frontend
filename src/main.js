@@ -217,13 +217,24 @@ initMilestoneFromUrl();
 // that problem's table. Any other or missing `stage` value leaves the page in
 // Milestone-bot mode (Track B), fully unchanged.
 // ---------------------------------------------------------------------------
+const { pickProblemLetter } = require('./problemSelect.js');
+
 const screeningParams = new URLSearchParams(window.location.search);
 const IS_SCREENING = screeningParams.get('stage') === 'screening';
 
-// Problem letter A/B/C/D. Missing/invalid falls back to "A" (never crashes).
+// Problem letter A/B/C/D. A valid ?problem= param is honored as-is; otherwise
+// one is chosen at random and written back into the URL (without reloading)
+// so a refresh or a shared link stays pinned to the same problem instead of
+// re-rolling on every load. Never crashes.
 const PROBLEM_LETTER = (() => {
-  const p = (screeningParams.get('problem') || '').toUpperCase();
-  return ['A', 'B', 'C', 'D'].includes(p) ? p : 'A';
+  const existingParam = screeningParams.get('problem');
+  const chosen = pickProblemLetter(existingParam);
+  if (IS_SCREENING && chosen !== (existingParam || '').toUpperCase()) {
+    const url = new URL(window.location.href);
+    url.searchParams.set('problem', chosen);
+    window.history.replaceState({}, '', url.toString());
+  }
+  return chosen;
 })();
 
 // Cross-track nav: point the header link at whichever track this page is NOT in,

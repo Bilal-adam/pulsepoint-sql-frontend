@@ -751,6 +751,12 @@ function newSessionObject(stage) {
     // for that turn. Never affects the interview flow or is shown to the
     // candidate.
     pushbackSignals: [],
+    // Last-known editor SQL contents, saved via a debounced client-side
+    // auto-save (POST /api/session/:cid/editor-sql) so a refresh restores it
+    // instead of resetting to the starter query. Applies to both tracks.
+    // Advisory/UX only — never read by /api/run or /api/grade, which always
+    // take the sql the client sends in that specific request.
+    editorSql: null,
     // Rotation position into FAIL_TONE_VARIANTS, so this candidate's
     // consecutive failed submissions never repeat the same next-step sentence.
     failToneIndex: 0,
@@ -1603,7 +1609,40 @@ app.get('/api/session/:cid', async (req, res) => {
     behavioralSignals: session.behavioralSignals ?? [],
     failToneIndex: session.failToneIndex ?? 0,
     messages: session.messages ?? [],
+    editorSql: session.editorSql ?? null,
   });
+});
+
+// ---------------------------------------------------------------------------
+// POST /api/session/:cid/editor-sql — debounced client auto-save of the SQL
+// editor's current contents, so a refresh can restore it instead of
+// resetting to the starter query. Fire-and-forget from the client; this
+// endpoint never affects grading or execution, which always use the sql
+// sent directly in the /api/run or /api/grade request itself. Silently
+// no-ops (200) on an unknown session id rather than erroring, since a lost
+// autosave should never surface to the candidate.
+// ---------------------------------------------------------------------------
+app.post('/api/session/:cid/editor-sql', async (req, res) => {
+  const id = req.params.cid;
+  const { sql } = req.body || {};
+
+  if (typeof sql !== 'string') {
+    return res.status(400).json({ error: 'Request body must include a "sql" string.' });
+  }
+  if (sql.length > MAX_SQL_LENGTH) {
+    return res.status(400).json({ error: 'sql exceeds maximum length.' });
+  }
+
+  const session = await loadSession(id);
+  if (!session) {
+    // Unknown/expired session: nothing to attach this to. Not an error the
+    // candidate should ever see — just a no-op.
+    return res.json({ ok: true, saved: false });
+  }
+
+  session.editorSql = sql;
+  await saveSession(id, session);
+  return res.json({ ok: true, saved: true });
 });
 
 // Mock-only introspection endpoint: exposes a conversation's internal session

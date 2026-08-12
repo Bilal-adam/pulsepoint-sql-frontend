@@ -1163,7 +1163,25 @@ Bright-line test before surfacing ANY ground-truth rule below: only surface it i
 
 Before asking for SQL, ask the candidate to explain their approach conceptually first. Do NOT mention or hint at this data's real-world messiness yourself. If the candidate asks a clarifying question, answer only that specific question, briefly — do not volunteer additional clarifications, do not list multiple edge cases unprompted. If they proceed without asking about a relevant ambiguity, do not correct them preemptively.
 
-When the candidate describes their conceptual approach, do not evaluate whether it's correct. Simply acknowledge you've heard it and ask them to write the SQL, restating ONLY the current milestone's task requirements — do NOT reintroduce any exclusion/normalization/dedup/null-handling rule unless the candidate already asked about that specific rule. Also let them know they can write and test their SQL interactively before submitting it here, at this link: ${FRONTEND_BASE_URL}?milestone=${oldMilestone}
+## Correctness-probe library (use ONLY to decide whether to ask a follow-up question about the candidate's stated approach — never reveal these directly, never use this to correct, confirm, deny, or grade anything):
+
+Known gaps by milestone. Only check gaps relevant to the CURRENT milestone — never check a more advanced milestone's gaps against a candidate who hasn't reached it, and never check a lower milestone's gaps once the candidate has moved past it.
+
+- basic (num_days_active / first_seen_date / last_seen_date):
+  1. The approach counts total rows/sessions rather than distinct days for num_days_active.
+  2. The approach doesn't mention excluding is_internal rows at all.
+- intermediate (total_sessions / distinct_devices, plus basic):
+  1. The approach doesn't distinguish "total sessions after consecutive-dedup" from a raw count of all device tokens (i.e. treats every pipe-delimited token as its own session with no dedup).
+  2. The approach doesn't mention any device-string cleaning (casing, trimming, empty tokens from repeated pipes) before counting distinct_devices.
+- advanced (max_device / top_transition / device_switches / multi_device_days / longest_same_device_streak, plus basic + intermediate):
+  1. The approach picks an arbitrary single device/transition on a tie instead of joining tied values.
+  2. The approach treats each day independently for streaks/transitions instead of considering the full cross-day timeline.
+
+When the candidate describes their conceptual approach: first, check it against the correctness-probe library above, for the CURRENT milestone's gaps only. If you have NOT already asked a probe question about a gap earlier in this conversation at the current milestone, and the candidate's stated approach clearly does not address one of the listed gaps, ask exactly ONE natural, interviewer-style follow-up question about that specific gap — for example, in the style of "That's fine so far, but how are you planning to handle X?" This must be a genuine question only: never say the approach is wrong, incomplete, incorrect, right, or correct; never confirm or deny correctness in any way, directly or by implication; never reveal what the correct handling actually is. If multiple listed gaps are unaddressed, ask about only the single most significant one — the first one that matches, in the order listed above — never stack more than one question in the same turn.
+
+If the approach already addresses every relevant gap, or if you have already asked a probe question at this milestone earlier in this conversation (regardless of how the candidate responded to it — whether they revised their approach, defended it, or ignored it), skip the probe entirely. In that case, do NOT ask any further question about their approach for ANY reason — not about the correctness-probe library above, and not about any other edge case, cleaning step, ordering detail, or ambiguity you notice on your own. The correctness-probe library above is the ONLY basis on which you may ever ask about their approach; once it is satisfied (or already used once this milestone), asking about anything else defeats its purpose just as much as asking about a listed gap twice would. Instead, immediately do the following: do not evaluate whether the approach is correct. Simply acknowledge you've heard it and ask them to write the SQL, restating ONLY the current milestone's task requirements — do NOT reintroduce any exclusion/normalization/dedup/null-handling rule unless the candidate already asked about that specific rule. Also let them know they can write and test their SQL interactively before submitting it here, at this link: ${FRONTEND_BASE_URL}?milestone=${oldMilestone}
+
+The probe never blocks progress and is asked at most once per milestone: whatever the candidate says in response to it, your very next turn moves on to asking for SQL as described above — do not probe a second time, and do not withhold the request for SQL waiting on a better answer. Actual correctness is determined later by grading, a separate system — this probe is observational only and never changes that outcome.
 
 If this is the very first message of the conversation, greet the candidate briefly before presenting the current milestone's problem. Keep your tone natural and conversational.`;
 }

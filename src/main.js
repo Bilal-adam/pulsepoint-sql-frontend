@@ -691,7 +691,17 @@ async function bootstrapSession() {
         `/api/session/${encodeURIComponent(chatConversationId)}`
       );
       const data = await res.json();
-      if (data && data.exists) return data;
+      // Only rehydrate a session that actually matches this page's stage. A
+      // cid carried over from a track switch (e.g. the "Switch to Screening
+      // track" nav link) still resolves to a real, existing session — just
+      // one created for the OTHER track. Without this check we'd replay that
+      // session's mismatched transcript into the chat panel while the editor
+      // already shows the new track's problem. The server's own
+      // getOrCreateChatSession() applies this identical stage check, but only
+      // once the candidate sends a chat message; checking here too closes the
+      // window where a stale, wrong-track transcript would otherwise be
+      // visible from page load until that first message.
+      if (data && data.exists && data.stage === stage) return data;
     } catch (_e) {
       // Fall through and start fresh rather than stranding the candidate.
     }

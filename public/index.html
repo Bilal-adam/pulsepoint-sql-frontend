@@ -7,6 +7,24 @@
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
+    <!-- Candidate identity capture — shown only on a genuinely fresh session
+         (no ?cid= in the URL yet). Optional: Continue works with both fields
+         blank. Wired up in main.js; hidden by default via CSS, never present
+         in the DOM's visible state on a rehydrated session. -->
+    <div id="identity-modal-backdrop" class="identity-modal-backdrop">
+      <div class="identity-modal">
+        <h2>Before you begin</h2>
+        <p>Optional — helps us tie your session to your application. You can leave this blank.</p>
+        <label for="identity-name-input">Name</label>
+        <input id="identity-name-input" type="text" autocomplete="name" />
+        <label for="identity-email-input">Email</label>
+        <input id="identity-email-input" type="email" autocomplete="email" />
+        <div class="identity-modal-actions">
+          <button id="identity-continue-btn" class="btn btn-submit" type="button">Continue</button>
+        </div>
+      </div>
+    </div>
+
     <header class="topbar">
       <h1>PulsePoint SQL Challenge</h1>
       <div class="milestone" id="milestone-controls">

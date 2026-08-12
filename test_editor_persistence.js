@@ -228,8 +228,29 @@ const BOOTSTRAP_READY_EXPR = `(function () {
     document.querySelectorAll('.chat-msg-bot').length >= 1;
 })()`;
 
+// A fresh (no ?cid=) load shows the identity-capture modal before bootstrap
+// ever starts (see main.js). Reloads that carry ?cid= never show it. This
+// test isn't about identity capture, so it just dismisses the modal with
+// both fields left blank — same as a candidate who skips it — whenever one
+// appears, and is a no-op otherwise.
+const MODAL_VISIBLE_EXPR = `(function () {
+  var el = document.getElementById('identity-modal-backdrop');
+  return !!el && el.classList.contains('visible');
+})()`;
+
+async function dismissIdentityModalIfPresent(conn, timeoutMs = 1000) {
+  const shown = await waitFor(conn, MODAL_VISIBLE_EXPR, timeoutMs);
+  if (!shown) return false;
+  await evalJS(
+    conn,
+    `(function () { document.getElementById('identity-continue-btn').click(); return true; })()`
+  );
+  return true;
+}
+
 async function loadAndWait(conn, url) {
   await navigate(conn, url);
+  await dismissIdentityModalIfPresent(conn);
   const ready = await waitFor(conn, BOOTSTRAP_READY_EXPR);
   if (!ready) throw new Error(`page never finished bootstrapping: ${url}`);
   await new Promise((r) => setTimeout(r, 200));

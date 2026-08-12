@@ -721,6 +721,13 @@ const difyUserId = generateChatUserId();
 let chatConversationId =
   new URLSearchParams(window.location.search).get('cid') || '';
 
+// Candidate-supplied identity, captured once via the identity modal (see
+// showIdentityModal() below) before the first session is ever created.
+// Empty strings are sent as-is; server.js treats a blank/whitespace-only
+// value as "not provided" (see sanitizeIdentityField()).
+let candidateName = '';
+let candidateEmail = '';
+
 // Append/replace ?cid= without reloading, so the candidate can refresh or
 // reopen the tab and land back in the same session.
 function setSessionIdInUrl(cid) {
@@ -733,7 +740,7 @@ async function createSession(stage) {
   const res = await fetch('/api/session/new', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ stage }),
+    body: JSON.stringify({ stage, candidateName, candidateEmail }),
   });
   const data = await res.json();
   return (data && data.conversation_id) || '';
@@ -846,6 +853,39 @@ function rehydrateEditor(restored) {
   setSql(saved);
 }
 
+// Shows the identity-capture modal and resolves once the candidate clicks
+// Continue (with or without filling either field). Never shown when a
+// ?cid= is already present (see the gating logic below) — a rehydrated
+// session must never interrupt an in-progress interview with this.
+function showIdentityModal() {
+  return new Promise((resolve) => {
+    const backdrop = document.getElementById('identity-modal-backdrop');
+    const nameInput = document.getElementById('identity-name-input');
+    const emailInput = document.getElementById('identity-email-input');
+    const continueBtn = document.getElementById('identity-continue-btn');
+
+    if (!backdrop || !continueBtn) {
+      // Markup missing for some reason — never block the interview on it.
+      resolve();
+      return;
+    }
+
+    backdrop.classList.add('visible');
+    if (nameInput) nameInput.focus();
+
+    continueBtn.addEventListener(
+      'click',
+      () => {
+        candidateName = nameInput ? nameInput.value : '';
+        candidateEmail = emailInput ? emailInput.value : '';
+        backdrop.classList.remove('visible');
+        resolve();
+      },
+      { once: true }
+    );
+  });
+}
+
 const chatHistoryEl = document.getElementById('chat-history');
 const chatInputEl = document.getElementById('chat-input');
 const chatSendBtn = document.getElementById('chat-send-btn');
@@ -948,23 +988,35 @@ if (chatHistoryEl && chatInputEl && chatSendBtn) {
   // rehydrated we replay its transcript instead of firing the "start" trigger
   // again — otherwise a reload would append a duplicate opening message and
   // desynchronize the stored transcript from what the candidate sees.
-  setChatBusy(true);
-  bootstrapSession()
-    .then((restored) => {
-      const hadTranscript = restored ? rehydrateChatTranscript(restored) : false;
-      if (restored) rehydrateMilestone(restored);
-      if (restored) rehydrateProblem(restored);
-      if (restored) rehydrateEditor(restored);
-      setChatBusy(false);
-      if (!hadTranscript) {
-        // Fresh session (or an empty one): kick off the bot's opening message.
-        // An empty message is the backend's "start" trigger, so the candidate
-        // sees the greeting/task without having to type first.
+  function startBootstrap() {
+    setChatBusy(true);
+    bootstrapSession()
+      .then((restored) => {
+        const hadTranscript = restored ? rehydrateChatTranscript(restored) : false;
+        if (restored) rehydrateMilestone(restored);
+        if (restored) rehydrateProblem(restored);
+        if (restored) rehydrateEditor(restored);
+        setChatBusy(false);
+        if (!hadTranscript) {
+          // Fresh session (or an empty one): kick off the bot's opening message.
+          // An empty message is the backend's "start" trigger, so the candidate
+          // sees the greeting/task without having to type first.
+          sendChatMessage('', false);
+        }
+      })
+      .catch(() => {
+        setChatBusy(false);
         sendChatMessage('', false);
-      }
-    })
-    .catch(() => {
-      setChatBusy(false);
-      sendChatMessage('', false);
-    });
+      });
+  }
+
+  // The identity modal only ever appears ahead of a genuinely fresh
+  // session — i.e. no ?cid= was present in the URL at module load. A
+  // rehydrated session (reload, or a track-switch nav carrying its own
+  // cid) must never be interrupted by it.
+  if (chatConversationId) {
+    startBootstrap();
+  } else {
+    showIdentityModal().then(startBootstrap);
+  }
 }

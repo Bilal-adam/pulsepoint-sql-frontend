@@ -45,6 +45,19 @@ const MIN_SQL_LENGTH = 20;
 // against an oversized payload that still fits inside the 256kb JSON envelope.
 const MAX_SQL_LENGTH = Number(process.env.SQL_MAX_LENGTH || 10000);
 
+// Loose sanitizer for the two optional identity fields: trims whitespace
+// and caps length. No format validation on email (a candidate mistyping
+// it is a labeling nuisance, not a security or grading concern) — this
+// is metadata for reviewers, never used in grading or shown back to the
+// candidate. Returns null for anything not a non-empty string after trim.
+const IDENTITY_FIELD_MAX_LENGTH = 200;
+function sanitizeIdentityField(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  return trimmed.slice(0, IDENTITY_FIELD_MAX_LENGTH);
+}
+
 // ---------------------------------------------------------------------------
 // Rate limiting — applied to the two SQL-execution routes only (/api/run and
 // /api/grade). Chat, behavior logging, event tracking and static files are
@@ -727,10 +740,18 @@ function sessionKey(id) {
 
 // The canonical shape of a session. Kept in one place so /api/session/new, the
 // chat handler, and the graceful-fallback paths cannot drift apart.
-function newSessionObject(stage) {
+function newSessionObject(stage, candidateName = null, candidateEmail = null) {
   return {
     stage,
     createdAt: new Date().toISOString(),
+    // Optional candidate-supplied identity, captured once at session
+    // creation via the identity modal (see main.js). Never required,
+    // never used in grading, never shown back to the candidate — only
+    // surfaced to reviewers via /review.html. null when not provided
+    // (including on any session created via a reset/fallback path,
+    // which has no candidate-supplied values to attach).
+    candidateName,
+    candidateEmail,
     messages: [],
     // screening-only:
     problemChoice: null,
@@ -1528,6 +1549,8 @@ app.get('/api/session/:conversation_id/integrity-summary', async (req, res) => {
     stage: session.stage,
     current_milestone: session.stage === 'milestone' ? session.currentMilestone : null,
     created_at: session.createdAt,
+    candidate_name: session.candidateName ?? null,
+    candidate_email: session.candidateEmail ?? null,
     submissions: runSignals.map((r) => ({
       source: r.source,
       milestone: r.milestone ?? null,
@@ -1575,12 +1598,18 @@ app.get('/api/session/:conversation_id/integrity-summary', async (req, res) => {
 // 'screening' or 'milestone' (defaults to 'milestone', the editor's own track).
 // ---------------------------------------------------------------------------
 app.post('/api/session/new', async (req, res) => {
-  const requested = (req.body || {}).stage;
+  const body = req.body || {};
+  const requested = body.stage;
   const stage = requested === 'screening' ? 'screening' : 'milestone';
+  const candidateName = sanitizeIdentityField(body.candidateName);
+  const candidateEmail = sanitizeIdentityField(body.candidateEmail);
   const id = generateSid();
-  const session = newSessionObject(stage);
+  const session = newSessionObject(stage, candidateName, candidateEmail);
   await saveSession(id, session);
-  console.log(`[session] created ${id} (stage=${stage}, redis=${redisConfigured()})`);
+  console.log(
+    `[session] created ${id} (stage=${stage}, redis=${redisConfigured()}, ` +
+      `identity=${candidateName || candidateEmail ? 'provided' : 'none'})`
+  );
   return res.json({ conversation_id: id, stage });
 });
 
@@ -1610,6 +1639,8 @@ app.get('/api/session/:cid', async (req, res) => {
     failToneIndex: session.failToneIndex ?? 0,
     messages: session.messages ?? [],
     editorSql: session.editorSql ?? null,
+    candidateName: session.candidateName ?? null,
+    candidateEmail: session.candidateEmail ?? null,
   });
 });
 

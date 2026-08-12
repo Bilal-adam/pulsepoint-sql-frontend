@@ -427,3 +427,69 @@ tbody tr:nth-child(even) {
 .track-nav-link:hover {
   color: var(--text);
 }
+
+/* Candidate identity capture modal (Section 3, Charchit's QA doc). */
+.identity-modal-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.6);
+  z-index: 1000;
+  align-items: center;
+  justify-content: center;
+}
+
+.identity-modal-backdrop.visible {
+  display: flex;
+}
+
+.identity-modal {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 28px 32px;
+  max-width: 380px;
+  width: 90%;
+}
+
+.identity-modal h2 {
+  margin: 0 0 6px 0;
+  font-size: 18px;
+  color: var(--text);
+}
+
+.identity-modal p {
+  margin: 0 0 18px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.identity-modal label {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 4px;
+  margin-top: 14px;
+}
+
+.identity-modal input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 14px;
+}
+
+.identity-modal input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.identity-modal-actions {
+  margin-top: 22px;
+  display: flex;
+  justify-content: flex-end;
+}

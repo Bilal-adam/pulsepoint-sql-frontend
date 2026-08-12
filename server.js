@@ -200,9 +200,11 @@ app.use(express.static(path.join(__dirname, 'public')));
 // Cold-start retry schedule. The execution service runs on Render's free tier,
 // which sleeps when idle; while it wakes, Render answers with a placeholder
 // HTML page instead of the service's JSON. One waiting period per retry, so
-// the total wait across all attempts is 4 + 8 + 8 = 20s — sized against the
-// observed wake time rather than the single ~7s gap that was not enough.
-const COLD_START_RETRY_DELAYS_MS = [4000, 8000, 8000];
+// the total wait across all attempts is 5 + 8 + 12 + 15 = 40s — widened
+// Aug 12, 2026 after a live cold start measured at 31.578s exceeded the
+// prior 20s (4 + 8 + 8) budget, causing false "still starting up" failures
+// for candidates hitting a genuinely cold instance.
+const COLD_START_RETRY_DELAYS_MS = [5000, 8000, 12000, 15000];
 const COLD_START_MAX_ATTEMPTS = COLD_START_RETRY_DELAYS_MS.length + 1;
 
 // Only these statuses mean "still waking" when the body is not JSON. A gateway

@@ -19,6 +19,34 @@ const MIN_SQL_LENGTH = 20;
 
 const STARTER_SQL = 'SELECT 1 AS example;';
 
+// Debounced server-side auto-save of the editor's contents, so a refresh
+// restores the candidate's in-progress SQL instead of resetting to
+// STARTER_SQL. Fire-and-forget: a failed save never surfaces to the
+// candidate and never blocks typing. No-ops until a real session id exists
+// (chatConversationId is set by bootstrapSession()) and is silently skipped
+// while a just-restored session is being programmatically written back into
+// the editor (see rehydrateEditor()), so restoring saved content does not
+// immediately re-save it as if it were a fresh edit.
+const EDITOR_SAVE_DEBOUNCE_MS = 800;
+let editorSaveTimer = null;
+let suppressNextEditorSave = false;
+
+function scheduleEditorSave() {
+  if (suppressNextEditorSave) {
+    suppressNextEditorSave = false;
+    return;
+  }
+  if (editorSaveTimer) clearTimeout(editorSaveTimer);
+  editorSaveTimer = setTimeout(() => {
+    if (!chatConversationId) return;
+    fetch(`/api/session/${encodeURIComponent(chatConversationId)}/editor-sql`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sql: getSql() }),
+    }).catch(() => {});
+  }, EDITOR_SAVE_DEBOUNCE_MS);
+}
+
 // Generic, uninformative message shown whenever a guardrail trips (status /
 // overall === "blocked"), regardless of which guardrail it was. query_error
 // still surfaces the real backend message; blocked never does.
@@ -105,6 +133,7 @@ const editor = new EditorView({
         update.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => {
           totalInsertedChars += inserted.length;
         });
+        scheduleEditorSave();
       }),
       // Capture clipboard pastes. Returns false so CodeMirror still applies the
       // paste normally; we only observe it. resultingEditorCharCount is read on
@@ -132,6 +161,22 @@ const editor = new EditorView({
 function getSql() {
   return editor.state.doc.toString();
 }
+
+// Replaces the entire editor contents in one CodeMirror transaction. Used
+// only to restore a previously-saved session's SQL on rehydration — never
+// called as part of the Run/Submit path.
+function setSql(text) {
+  editor.dispatch({
+    changes: { from: 0, to: editor.state.doc.length, insert: text },
+  });
+}
+
+// Test-only hook: exposes the CodeMirror view so headless-browser test
+// automation (e.g. test_editor_persistence.js) can dispatch a transaction
+// directly instead of synthesizing real keystrokes — the same technique
+// setSql() uses above. Grants nothing a candidate doesn't already have via
+// the visible, editable textarea; never read by any candidate-facing path.
+window.__pulsepointEditor = editor;
 
 // --- Focus-loss tracking (visibilitychange primary; blur/focus fallback) -----
 // A blur starts a timer; the next focus/visible closes it into one focusEvent.
@@ -263,6 +308,19 @@ function initTrackNav() {
 
   const query = params.toString();
   link.href = query ? `/?${query}` : '/';
+
+  // Warn before a track switch would silently discard SQL the candidate has
+  // actually written. Only fires when the editor differs from the untouched
+  // starter query — clicking the link with no changes navigates immediately,
+  // same as before this fix.
+  link.addEventListener('click', (event) => {
+    const hasCustomSql = getSql().trim().length > 0 && getSql() !== STARTER_SQL;
+    if (!hasCustomSql) return;
+    const proceed = window.confirm(
+      'Switching tracks will clear your current SQL. Continue?'
+    );
+    if (!proceed) event.preventDefault();
+  });
 }
 
 initTrackNav();
@@ -769,6 +827,25 @@ function rehydrateProblem(restored) {
   if (preview) renderSamplePreview(preview.table, preview.columns, preview.rows);
 }
 
+// Reconcile the editor's contents with the session's last-saved SQL on
+// restore, mirroring rehydrateMilestone()/rehydrateProblem() above. Applies
+// to BOTH tracks (unlike rehydrateProblem, which is screening-only) since
+// Charchit's finding covers the editor generically, not one track. No-op if
+// there's nothing saved yet, or if the current editor content already
+// matches (e.g. STARTER_SQL on both sides).
+function rehydrateEditor(restored) {
+  if (!restored) return;
+  const saved = restored.editorSql;
+  if (typeof saved !== 'string' || saved.length === 0) return;
+  if (saved === getSql()) return;
+
+  // The programmatic dispatch below will itself fire the updateListener and
+  // schedule a redundant auto-save of the exact content we just restored;
+  // suppress that one save so restoring doesn't immediately re-save.
+  suppressNextEditorSave = true;
+  setSql(saved);
+}
+
 const chatHistoryEl = document.getElementById('chat-history');
 const chatInputEl = document.getElementById('chat-input');
 const chatSendBtn = document.getElementById('chat-send-btn');
@@ -877,6 +954,7 @@ if (chatHistoryEl && chatInputEl && chatSendBtn) {
       const hadTranscript = restored ? rehydrateChatTranscript(restored) : false;
       if (restored) rehydrateMilestone(restored);
       if (restored) rehydrateProblem(restored);
+      if (restored) rehydrateEditor(restored);
       setChatBusy(false);
       if (!hadTranscript) {
         // Fresh session (or an empty one): kick off the bot's opening message.

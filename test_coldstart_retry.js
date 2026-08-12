@@ -6,14 +6,14 @@
  * The execution service runs on Render's free tier and sleeps when idle. While
  * it wakes, Render answers with a placeholder HTML page instead of the
  * service's JSON. forwardToUpstream() treats a non-JSON response as a
- * cold-start signal and retries on a 4s / 8s / 8s schedule (4 attempts, 20s of
- * total waiting) before giving up with a friendly message.
+ * cold-start signal and retries on a 5s / 8s / 12s / 15s schedule (5 attempts,
+ * 40s of total waiting) before giving up with a friendly message.
  *
  * This suite is self-contained: it starts its own scriptable mock upstream and
  * its own server.js child process, then drives them over HTTP. It does not
  * touch the real execution service and needs no API key.
  *
- * Because it asserts on real elapsed wall-clock, it takes ~35s to run.
+ * Because it asserts on real elapsed wall-clock, it takes ~65s to run.
  *
  * Usage:  node test_coldstart_retry.js
  */
@@ -130,7 +130,7 @@ function waitForServer(url, timeoutMs = 15000) {
 async function main() {
   console.log('\n=== Cold-start retry test ===');
   console.log(`    mock upstream :${MOCK_PORT}, BFF :${BFF_PORT}`);
-  console.log('    retry schedule: 4s / 8s / 8s across 4 attempts (20s total wait)\n');
+  console.log('    retry schedule: 5s / 8s / 12s / 15s across 5 attempts (40s total wait)\n');
 
   await new Promise((resolve) => mock.listen(MOCK_PORT, '127.0.0.1', resolve));
 
@@ -154,9 +154,9 @@ async function main() {
 
     // -----------------------------------------------------------------------
     // Test 1: HTML on attempts 1-2, valid JSON on attempt 3.
-    // Waits incurred: 4s + 8s = 12s.
+    // Waits incurred: 5s + 8s = 13s.
     // -----------------------------------------------------------------------
-    console.log('Test 1: HTML on attempts 1-2, JSON on attempt 3 (expect recovery, ~12s)');
+    console.log('Test 1: HTML on attempts 1-2, JSON on attempt 3 (expect recovery, ~13s)');
     resetMock(2);
     const t1 = await runSql();
     console.log(`  upstream attempts made: ${attempts}`);
@@ -169,18 +169,18 @@ async function main() {
         JSON.stringify(t1.data.rows) === JSON.stringify(REAL_JSON.rows),
       JSON.stringify(t1.data && t1.data.rows)
     );
-    checkElapsed('elapsed ~12s (4s + 8s waits)', t1.elapsed, 12000, 2500);
+    checkElapsed('elapsed ~13s (5s + 8s waits)', t1.elapsed, 13000, 2500);
 
     // -----------------------------------------------------------------------
     // Test 2: HTML on every attempt. All 4 attempts exhausted.
-    // Waits incurred: 4s + 8s + 8s = 20s.
+    // Waits incurred: 5s + 8s + 12s + 15s = 40s.
     // -----------------------------------------------------------------------
-    console.log('\nTest 2: HTML on every attempt (expect friendly message, ~20s)');
+    console.log('\nTest 2: HTML on every attempt (expect friendly message, ~40s)');
     resetMock(Number.MAX_SAFE_INTEGER);
     const t2 = await runSql();
     console.log(`  upstream attempts made: ${attempts}`);
     console.log(`  response: ${JSON.stringify(t2.data)}`);
-    check('made exactly 4 upstream attempts', attempts === 4, `${attempts} attempts`);
+    check('made exactly 5 upstream attempts', attempts === 5, `${attempts} attempts`);
     check(
       'returned the friendly cold-start message',
       t2.data && t2.data.error === COLD_START_MESSAGE,
@@ -192,7 +192,7 @@ async function main() {
         !JSON.stringify(t2.data).toLowerCase().includes('doctype'),
       JSON.stringify(t2.data).slice(0, 120)
     );
-    checkElapsed('elapsed ~20s (4s + 8s + 8s waits)', t2.elapsed, 20000, 3000);
+    checkElapsed('elapsed ~40s (5s + 8s + 12s + 15s waits)', t2.elapsed, 40000, 4000);
 
     // -----------------------------------------------------------------------
     // Test 3: valid JSON on the first attempt — fast path must be untouched.
@@ -252,13 +252,16 @@ async function main() {
     console.log('\nTest 5: retries logged server-side');
     const log = serverLog.join('');
     const retryLines = (log.match(/probable cold start; retrying in/g) || []).length;
-    const gaveUpLines = (log.match(/still non-JSON after 4 attempts/g) || []).length;
+    const gaveUpLines = (log.match(/still non-JSON after 5 attempts/g) || []).length;
     const recoveredLines = (log.match(/recovered on attempt/g) || []).length;
     const failFastLines = (log.match(/real upstream error, not a cold start; failing fast/g) || []).length;
     console.log(
       `  retry lines: ${retryLines}, give-up: ${gaveUpLines}, recovery: ${recoveredLines}, fail-fast: ${failFastLines}`
     );
-    check('each retry was logged (2 from Test 1 + 3 from Test 2)', retryLines === 5, `${retryLines} lines`);
+    // Test 1 recovers on attempt 3 → 2 retry lines (attempts 1-2 failed).
+    // Test 2 exhausts all 5 attempts → 4 retry lines (attempts 1-4 failed;
+    // attempt 5 is the final one, no further delay logged after it).
+    check('each retry was logged (2 from Test 1 + 4 from Test 2)', retryLines === 6, `${retryLines} lines`);
     check('give-up was logged once', gaveUpLines === 1, `${gaveUpLines} lines`);
     check('recovery was logged once (Test 1)', recoveredLines === 1, `${recoveredLines} lines`);
     check('fail-fast was logged once (Test 4)', failFastLines === 1, `${failFastLines} lines`);

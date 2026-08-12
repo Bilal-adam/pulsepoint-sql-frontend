@@ -1183,7 +1183,7 @@ If the approach already addresses every relevant gap, or if you have already ask
 
 The probe never blocks progress and is asked at most once per milestone: whatever the candidate says in response to it, your very next turn moves on to asking for SQL as described above — do not probe a second time, and do not withhold the request for SQL waiting on a better answer. Actual correctness is determined later by grading, a separate system — this probe is observational only and never changes that outcome.
 
-If this is the very first message of the conversation, greet the candidate briefly before presenting the current milestone's problem. Keep your tone natural and conversational.`;
+If this is the very first message of the conversation, greet the candidate briefly before presenting the current milestone's problem. As part of that first message, also mention that any standard SQL dialect works (PostgreSQL, MySQL, SQL Server, etc.) — the candidate doesn't need to ask. Keep your tone natural and conversational.`;
 }
 
 // Reduce an upstream grade body to ONLY the fields the relay model needs.

@@ -217,7 +217,8 @@ initMilestoneFromUrl();
 // that problem's table. Any other or missing `stage` value leaves the page in
 // Milestone-bot mode (Track B), fully unchanged.
 // ---------------------------------------------------------------------------
-const { pickProblemLetter } = require('./problemSelect.js');
+const { pickProblemLetter, PROBLEM_LETTERS } = require('./problemSelect.js');
+const PROBLEM_LETTERS_FOR_REHYDRATE = PROBLEM_LETTERS;
 
 const screeningParams = new URLSearchParams(window.location.search);
 const IS_SCREENING = screeningParams.get('stage') === 'screening';
@@ -226,7 +227,7 @@ const IS_SCREENING = screeningParams.get('stage') === 'screening';
 // one is chosen at random and written back into the URL (without reloading)
 // so a refresh or a shared link stays pinned to the same problem instead of
 // re-rolling on every load. Never crashes.
-const PROBLEM_LETTER = (() => {
+let PROBLEM_LETTER = (() => {
   const existingParam = screeningParams.get('problem');
   const chosen = pickProblemLetter(existingParam);
   if (IS_SCREENING && chosen !== (existingParam || '').toUpperCase()) {
@@ -737,6 +738,37 @@ function rehydrateMilestone(session) {
   if (el) el.value = session.currentMilestone;
 }
 
+// Reconcile the screening problem letter with the session's authoritative
+// server-side value on restore. Mirrors rehydrateMilestone() above, but for
+// Screening's problem letter instead of Milestone's dropdown. No-op outside
+// screening mode, for a fresh (non-restored) session, or when the server
+// value is missing/invalid — in all of those cases the module-load pick
+// already stands and needs no correction.
+function rehydrateProblem(restored) {
+  if (!IS_SCREENING || !restored) return;
+  const serverChoice = restored.problemChoice;
+  if (!PROBLEM_LETTERS_FOR_REHYDRATE.includes(serverChoice)) return;
+  if (serverChoice === PROBLEM_LETTER) return;
+
+  PROBLEM_LETTER = serverChoice;
+
+  // Keep the URL's ?problem= in sync, same pattern as the module-load pick.
+  const url = new URL(window.location.href);
+  url.searchParams.set('problem', PROBLEM_LETTER);
+  window.history.replaceState({}, '', url.toString());
+
+  // Correct the badge, if the screening indicator is already showing.
+  const value = document.getElementById('problem-value');
+  if (value) value.textContent = PROBLEM_LETTER;
+
+  // Correct the sample-data preview to match the real problem. Safe to
+  // re-render unconditionally here: this runs inside bootstrapSession()'s
+  // resolution, before the candidate has had a chance to click Run (which
+  // would replace the preview with live output via renderTable()).
+  const preview = PROBLEM_TABLES[PROBLEM_LETTER];
+  if (preview) renderSamplePreview(preview.table, preview.columns, preview.rows);
+}
+
 const chatHistoryEl = document.getElementById('chat-history');
 const chatInputEl = document.getElementById('chat-input');
 const chatSendBtn = document.getElementById('chat-send-btn');
@@ -844,6 +876,7 @@ if (chatHistoryEl && chatInputEl && chatSendBtn) {
     .then((restored) => {
       const hadTranscript = restored ? rehydrateChatTranscript(restored) : false;
       if (restored) rehydrateMilestone(restored);
+      if (restored) rehydrateProblem(restored);
       setChatBusy(false);
       if (!hadTranscript) {
         // Fresh session (or an empty one): kick off the bot's opening message.

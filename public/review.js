@@ -259,6 +259,18 @@ function renderHeader(cid, data) {
   createdLine.textContent = `Created: ${fmt(data.created_at)}`;
   statusEl.appendChild(stageLine);
   statusEl.appendChild(createdLine);
+
+  // Candidate identity — optional, so only rendered when at least one of
+  // name/email was actually captured. Uses textContent (not innerHTML):
+  // this is candidate-supplied data and must never be interpreted as markup.
+  if (data.candidate_name || data.candidate_email) {
+    const identityLine = document.createElement('div');
+    const parts = [];
+    if (data.candidate_name) parts.push(data.candidate_name);
+    if (data.candidate_email) parts.push(data.candidate_email);
+    identityLine.textContent = `Candidate: ${parts.join(' — ')}`;
+    statusEl.appendChild(identityLine);
+  }
 }
 
 // ---------------------------------------------------------------------------

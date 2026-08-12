@@ -268,10 +268,14 @@ async function main() {
   // Existing fields must be byte-for-byte unaffected by the addition of
   // reset_summary: every field asserted individually in Test 1 must still be
   // present with the same value, and the key set (minus the new key) must be
-  // exactly what it was before this change.
+  // exactly what it was before this change. expectedKeys includes
+  // candidate_name/candidate_email (added by the candidate-identity-capture
+  // feature) since those are already part of the response by the time this
+  // test runs — not something reset_summary introduced.
   const { reset_summary: _omit, ...s1bWithoutReset } = s1b.data;
   const expectedKeys = [
-    'conversation_id', 'stage', 'current_milestone', 'created_at', 'submissions',
+    'conversation_id', 'stage', 'current_milestone', 'created_at',
+    'candidate_name', 'candidate_email', 'submissions',
     'paste_summary', 'focus_summary', 'total_submissions',
     'submissions_with_bulk_pattern', 'screening_pushback_summary',
   ].sort();

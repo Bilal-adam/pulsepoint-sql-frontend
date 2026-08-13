@@ -991,16 +991,16 @@ U2 | sql|tableau
 U3 | python|sql
 Ask: "Write a query to count how many users have each individual tag."
 
-**Problem D — Ranking with explicit gaps/duplicates**
-Table: exam_scores (student_id, class_id, score)
-Column types: student_id = VARCHAR, class_id = VARCHAR, score = INTEGER
+**Problem D — Duplicate signups**
+Table: user_signups (signup_id, email, signup_date)
+Column types: signup_id = INTEGER, email = VARCHAR, signup_date = DATE
 Example rows:
-student_id | class_id | score
-S1 | C1 | 95
-S2 | C1 | 95
-S3 | C1 | 88
-S4 | C1 | 80
-Ask: "Several students in the same class scored identically on this exam. Write a query that assigns each student a rank within their class based on score, and be ready to explain exactly how your ranking should behave when there's a tie."
+signup_id | email | signup_date
+1 | a@example.com | 2024-01-01
+2 | b@example.com | 2024-01-02
+3 | a@example.com | 2024-01-05
+4 | c@example.com | 2024-01-03
+Ask: "Write a query to find every email address that signed up more than once, along with how many times each appears."
 
 ## Important:
 Your output for this step should ONLY be the problem statement and the request for their approach — do not ask follow-up or pushback questions yourself. Also mention, as part of your first message, that any standard SQL dialect works (PostgreSQL, MySQL, SQL Server, etc.) — the candidate doesn't need to ask.`;

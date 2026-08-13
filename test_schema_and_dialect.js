@@ -59,7 +59,7 @@ const EXPECTED_TYPES = {
   A: 'Column types: transaction_id = INTEGER, customer_id = VARCHAR, amount = DECIMAL, transaction_date = DATE',
   B: 'Column types: rep_id = VARCHAR, region = VARCHAR, total_sales = INTEGER',
   C: 'Column types: user_id = VARCHAR, tags = VARCHAR',
-  D: 'Column types: student_id = VARCHAR, class_id = VARCHAR, score = INTEGER',
+  D: 'Column types: signup_id = INTEGER, email = VARCHAR, signup_date = DATE',
 };
 
 const DIALECT_NOTE =

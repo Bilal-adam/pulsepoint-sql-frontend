@@ -240,6 +240,14 @@ function getMilestone() {
 // leaves the dropdown at its existing default. This sets the initial value
 // only — getMilestone() still reads the dropdown live at submit time, so manual
 // changes after load are unaffected.
+const {
+  pickProblemLetter,
+  PROBLEM_LETTERS,
+  isInvalidProblemParam,
+  isInvalidMilestoneParam,
+} = require('./problemSelect.js');
+const { escapeHtml, linkifyPracticeLink } = require('./chatLinkify.js');
+
 const VALID_MILESTONES = ['basic', 'intermediate', 'advanced'];
 
 function initMilestoneFromUrl() {
@@ -249,6 +257,13 @@ function initMilestoneFromUrl() {
   const el = document.getElementById('milestone-select');
   if (el) el.value = requested;
 }
+
+// Captured BEFORE initMilestoneFromUrl() runs, from the same query string, so
+// it reflects whether a milestone param was present-but-invalid (not simply
+// absent) — used later to show a one-time candidate-facing notice.
+const MILESTONE_PARAM_WAS_INVALID = isInvalidMilestoneParam(
+  new URLSearchParams(window.location.search).get('milestone')
+);
 
 initMilestoneFromUrl();
 
@@ -262,12 +277,15 @@ initMilestoneFromUrl();
 // that problem's table. Any other or missing `stage` value leaves the page in
 // Milestone-bot mode (Track B), fully unchanged.
 // ---------------------------------------------------------------------------
-const { pickProblemLetter, PROBLEM_LETTERS } = require('./problemSelect.js');
-const { escapeHtml, linkifyPracticeLink } = require('./chatLinkify.js');
 const PROBLEM_LETTERS_FOR_REHYDRATE = PROBLEM_LETTERS;
 
 const screeningParams = new URLSearchParams(window.location.search);
 const IS_SCREENING = screeningParams.get('stage') === 'screening';
+
+// Captured from the raw param before pickProblemLetter() resolves it to a
+// concrete letter — true only when a problem param was present but did not
+// match any known letter, never when it was simply absent.
+const PROBLEM_PARAM_WAS_INVALID = isInvalidProblemParam(screeningParams.get('problem'));
 
 // Problem letter A/B/C/D. A valid ?problem= param is honored as-is; otherwise
 // one is chosen at random and written back into the URL (without reloading)
@@ -696,6 +714,15 @@ const SESSION_RESET_NOTICE = IS_SCREENING
   ? "Your session reconnected after a brief interruption — you're continuing from the start of the problem."
   : "Your session reconnected after a brief interruption — you're continuing from the Basic milestone.";
 
+// One-time candidate-facing notices for Section 6 item 4 (silent fallback on
+// an unrecognized ?problem=/?milestone= link param). Shown once at bootstrap,
+// never persisted or replayed by rehydrateChatTranscript() — same pattern as
+// SESSION_RESET_NOTICE above.
+const PROBLEM_PARAM_INVALID_NOTICE =
+  "The problem link you used wasn't recognized, so a problem was chosen for you instead.";
+const MILESTONE_PARAM_INVALID_NOTICE =
+  "The milestone link you used wasn't recognized, so the default milestone was kept.";
+
 // Random per-session identifier required by Dify as its "user" field. Distinct
 // from any milestone-tracking user_id used elsewhere. Uses crypto.randomUUID()
 // when available, with a plain RFC-4122-v4 fallback.
@@ -997,6 +1024,12 @@ if (chatHistoryEl && chatInputEl && chatSendBtn) {
     setChatBusy(true);
     bootstrapSession()
       .then((restored) => {
+        if (IS_SCREENING && PROBLEM_PARAM_WAS_INVALID) {
+          appendChatMessage(PROBLEM_PARAM_INVALID_NOTICE, 'notice');
+        }
+        if (!IS_SCREENING && MILESTONE_PARAM_WAS_INVALID) {
+          appendChatMessage(MILESTONE_PARAM_INVALID_NOTICE, 'notice');
+        }
         const hadTranscript = restored ? rehydrateChatTranscript(restored) : false;
         if (restored) rehydrateMilestone(restored);
         if (restored) rehydrateProblem(restored);

@@ -12,4 +12,29 @@ function pickProblemLetter(paramValue, randomFn = Math.random) {
   return PROBLEM_LETTERS[Math.floor(randomFn() * PROBLEM_LETTERS.length)];
 }
 
-module.exports = { pickProblemLetter, PROBLEM_LETTERS };
+// True only when paramValue was actually supplied but did not match any
+// known problem letter (case-insensitive) — a real typo/bad link. False for
+// a missing/empty param, since that's normal (gets randomly assigned, no
+// candidate-facing message needed) rather than a mistake.
+function isInvalidProblemParam(paramValue) {
+  if (typeof paramValue !== 'string' || paramValue === '') return false;
+  return !PROBLEM_LETTERS.includes(paramValue.toUpperCase());
+}
+
+const MILESTONE_LEVELS = ['basic', 'intermediate', 'advanced'];
+
+// Same idea as isInvalidProblemParam, for the milestone param. Case-sensitive
+// on purpose — milestone values are lowercase enum strings, never typed by
+// hand the way a problem letter might be.
+function isInvalidMilestoneParam(paramValue) {
+  if (typeof paramValue !== 'string' || paramValue === '') return false;
+  return !MILESTONE_LEVELS.includes(paramValue);
+}
+
+module.exports = {
+  pickProblemLetter,
+  PROBLEM_LETTERS,
+  isInvalidProblemParam,
+  isInvalidMilestoneParam,
+  MILESTONE_LEVELS,
+};

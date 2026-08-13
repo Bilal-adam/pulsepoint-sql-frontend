@@ -12,7 +12,7 @@
  *
  * Usage: requires up to FOUR separate running instances — this test does not
  * spin them up itself. Each BFF instance must be started with a per-IP limit
- * of 30/min (the default) and MAX_SQL_LENGTH of 10000 (the default).
+ * of 60/min (the default) and MAX_SQL_LENGTH of 10000 (the default).
  *
  *   BASE=http://127.0.0.1:3000 \
  *   BASE_B=http://127.0.0.1:3001 \
@@ -21,7 +21,7 @@
  *   PULSEPOINT_API_KEY=<key> node test_hardening.js
  *
  *   BASE          — the primary instance. Test A intentionally exhausts its
- *                    own per-IP rate limiter (31 rapid /api/run calls).
+ *                    own per-IP rate limiter (61 rapid /api/run calls).
  *   BASE_B        — a SEPARATE, freshly-started instance with an untouched
  *                    rate limiter, required for Tests B/E/F. Falls back to
  *                    BASE if unset — which makes Tests B/E/F see false
@@ -76,41 +76,41 @@ async function post(path, payload) {
 const SHORT_SQL = 'SELECT user_id FROM vendor_table3_raw LIMIT 1';
 
 // -----------------------------------------------------------------------
-// Test A: per-IP rate limit — 31 rapid /api/run calls in under 60s.
-// First 30 must be allowed through; the 31st must be rejected by the limiter.
+// Test A: per-IP rate limit — 61 rapid /api/run calls in under 60s.
+// First 60 must be allowed through; the 61st must be rejected by the limiter.
 // -----------------------------------------------------------------------
 async function testRateLimit() {
-  console.log('\nTest A: 31 rapid /api/run requests from one client (<60s)');
+  console.log('\nTest A: 61 rapid /api/run requests from one client (<60s)');
 
   const results = [];
   const started = Date.now();
-  for (let i = 1; i <= 31; i += 1) {
+  for (let i = 1; i <= 61; i += 1) {
     // Sequential on purpose so the ordinal of the rejection is unambiguous.
     results.push(await post('/api/run', { sql: SHORT_SQL }));
   }
   const elapsed = (Date.now() - started) / 1000;
 
-  const firstThirty = results.slice(0, 30);
-  const thirtyFirst = results[30];
+  const firstSixty = results.slice(0, 60);
+  const sixtyFirst = results[60];
 
-  const allowedCount = firstThirty.filter((r) => r.status !== 429).length;
+  const allowedCount = firstSixty.filter((r) => r.status !== 429).length;
   const limited = results.filter((r) => r.status === 429).length;
 
   check(
-    'all 31 requests were sent inside the 60s window',
+    'all 61 requests were sent inside the 60s window',
     elapsed < 60,
     `${elapsed.toFixed(2)}s`
   );
   check(
-    'first 30 requests were NOT rate-limited',
-    allowedCount === 30,
-    `${allowedCount}/30 allowed, statuses ${[...new Set(firstThirty.map((r) => r.status))].join(',')}`
+    'first 60 requests were NOT rate-limited',
+    allowedCount === 60,
+    `${allowedCount}/60 allowed, statuses ${[...new Set(firstSixty.map((r) => r.status))].join(',')}`
   );
-  check('31st request was rejected with 429', thirtyFirst.status === 429, `status ${thirtyFirst.status}`);
+  check('61st request was rejected with 429', sixtyFirst.status === 429, `status ${sixtyFirst.status}`);
   check(
-    '31st carries the per-IP limiter message',
-    thirtyFirst.data && thirtyFirst.data.error === 'Too many requests — please slow down.',
-    JSON.stringify(thirtyFirst.data)
+    '61st carries the per-IP limiter message',
+    sixtyFirst.data && sixtyFirst.data.error === 'Too many requests — please slow down.',
+    JSON.stringify(sixtyFirst.data)
   );
   check('exactly one request was rate-limited', limited === 1, `${limited} limited`);
 }
@@ -390,6 +390,27 @@ async function testIntermediateSqlCap(base, deadBase) {
   );
 }
 
+// -----------------------------------------------------------------------
+// Test G: baseline security headers (Section 6 item 6) present on a normal
+// static-file response. Uses BASE_B if set (falls back to BASE) so it never
+// depends on Test A's rate-limit state, and checks the page itself rather
+// than an API route since the header middleware applies to every response.
+// -----------------------------------------------------------------------
+async function testSecurityHeaders(base) {
+  console.log(`\nTest G: security headers on ${base}/`);
+  const res = await fetch(`${base}/`);
+
+  check('X-Content-Type-Options: nosniff present', res.headers.get('x-content-type-options') === 'nosniff');
+  check('X-Frame-Options: DENY present', res.headers.get('x-frame-options') === 'DENY');
+  check('Referrer-Policy: no-referrer present', res.headers.get('referrer-policy') === 'no-referrer');
+
+  const csp = res.headers.get('content-security-policy') || '';
+  check('CSP header present', csp.length > 0, csp.slice(0, 80));
+  check("CSP restricts default-src to 'self'", csp.includes("default-src 'self'"));
+  check("CSP restricts script-src to 'self' only (no unsafe-inline)", /script-src 'self'(?!.*unsafe-inline)/.test(csp) || (csp.includes("script-src 'self'") && !csp.includes("script-src 'self' 'unsafe-inline'")));
+  check("CSP allows style-src 'unsafe-inline' for the existing inline style attributes", csp.includes("style-src 'self' 'unsafe-inline'"));
+}
+
 async function main() {
   console.log(`\n=== Hardening test — BFF ${BASE}, execution service ${EXEC} ===`);
   console.log(`    MAX_SQL_LENGTH=${MAX_SQL_LENGTH}  MAX_BODY_BYTES=${MAX_BODY_BYTES}`);
@@ -400,6 +421,7 @@ async function main() {
   await testHealth();
   await testLimitComposition(process.env.BASE_B || BASE);
   await testIntermediateSqlCap(process.env.BASE_B || BASE, process.env.BASE_NOUP);
+  await testSecurityHeaders(process.env.BASE_B || BASE);
 
   console.log(`\n=== RESULT: ${passed} passed, ${failed} failed ===\n`);
   process.exit(failed === 0 ? 0 : 1);

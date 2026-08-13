@@ -416,18 +416,6 @@ tbody tr:nth-child(even) {
   cursor: not-allowed;
 }
 
-/* Cross-track nav link in the header (text/href set by initTrackNav()). */
-.track-nav-link {
-  font-size: 12px;
-  color: var(--muted);
-  text-decoration: underline;
-  white-space: nowrap;
-}
-
-.track-nav-link:hover {
-  color: var(--text);
-}
-
 /* Candidate identity capture modal (Section 3, Charchit's QA doc). */
 .identity-modal-backdrop {
   display: none;

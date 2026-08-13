@@ -35,7 +35,7 @@ function check(name, cond, detail) {
 }
 
 function linkFor(problem) {
-  return `${FRONTEND_BASE_URL}/?stage=screening&problem=${problem}`;
+  return `${FRONTEND_BASE_URL}/screening?problem=${problem}`;
 }
 
 async function chat(payload) {
@@ -80,7 +80,7 @@ async function main() {
   for (const letter of ['A', 'B', 'C', 'D']) {
     const r = await chat({ stage: 'screening', message: '', conversation_id: '', dify_user_id: `link-${letter}`, problem: letter });
     const got = r.data.answer.includes(linkFor(letter));
-    check(`problem ${letter}: answer contains ?stage=screening&problem=${letter}`, got);
+    check(`problem ${letter}: answer contains /screening?problem=${letter}`, got);
     // A wrong letter's link must NOT appear (guards against a hardcoded letter).
     const others = ['A', 'B', 'C', 'D'].filter((x) => x !== letter);
     check(`problem ${letter}: no other letter's link leaked in`,

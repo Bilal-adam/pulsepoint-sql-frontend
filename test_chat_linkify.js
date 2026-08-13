@@ -17,11 +17,42 @@ check('escapes angle brackets', escapeHtml('<script>') === '&lt;script&gt;');
 check('escapes quotes', escapeHtml(`"'`) === '&quot;&#39;');
 check('leaves plain text untouched', escapeHtml('hello world') === 'hello world');
 
-// linkifyPracticeLink — screening link, correct origin
+// linkifyPracticeLink — screening link (old shape: ?stage=screening&problem=),
+// correct origin. Still valid for any already-in-flight sessions started
+// before screening got its own /screening path.
 const screeningRaw = `Test it here: ${ORIGIN}/?stage=screening&problem=C before you submit.`;
 const screeningOut = linkifyPracticeLink(escapeHtml(screeningRaw), ORIGIN);
 check('screening link becomes an anchor tag', screeningOut.includes(`<a href="${ORIGIN}/?stage=screening&problem=C"`));
 check('screening anchor uses clean text, not raw param', screeningOut.includes('>Open your practice editor</a>'));
+
+// linkifyPracticeLink — screening link (new shape: /screening?problem=),
+// what ensurePracticeLink() and the system prompt emit now.
+const screeningPathRaw = `Test it here: ${ORIGIN}/screening?problem=C before you submit.`;
+const screeningPathOut = linkifyPracticeLink(escapeHtml(screeningPathRaw), ORIGIN);
+check('/screening link becomes an anchor tag', screeningPathOut.includes(`<a href="${ORIGIN}/screening?problem=C"`));
+check('/screening anchor uses clean text, not raw param', screeningPathOut.includes('>Open your practice editor</a>'));
+
+// Trailing punctuation must not end up inside the /screening href either
+const screeningPathTrailing = `Link: ${ORIGIN}/screening?problem=B.`;
+const screeningPathTrailingOut = linkifyPracticeLink(escapeHtml(screeningPathTrailing), ORIGIN);
+check(
+  '/screening trailing period excluded from href',
+  screeningPathTrailingOut.includes('problem=B"') && !screeningPathTrailingOut.includes('problem=B."')
+);
+check('/screening trailing period still visible after the tag', screeningPathTrailingOut.endsWith('</a>.'));
+
+// Domain-scoping must hold for the new shape too: a different host with the
+// same /screening?problem= shape must never linkify.
+const hostileScreeningPath = `Careful: https://evil.example.com/screening?problem=B`;
+const hostileScreeningPathOut = linkifyPracticeLink(escapeHtml(hostileScreeningPath), ORIGIN);
+check('a non-matching host with /screening?problem= is NOT linkified', !hostileScreeningPathOut.includes('<a href'));
+
+// A bare ?problem= with neither /screening nor stage=screening must still
+// NOT linkify — confirms the new alternative didn't broaden matching beyond
+// the two exact screening shapes.
+const bareProblem = `Not a real link: ${ORIGIN}/?problem=B`;
+const bareProblemOut = linkifyPracticeLink(escapeHtml(bareProblem), ORIGIN);
+check('bare ?problem= (no /screening, no stage=screening) is NOT linkified', !bareProblemOut.includes('<a href'));
 
 // linkifyPracticeLink — milestone link, correct origin
 const milestoneRaw = `You can test at this link: ${ORIGIN}?milestone=intermediate`;

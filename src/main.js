@@ -263,6 +263,7 @@ initMilestoneFromUrl();
 // Milestone-bot mode (Track B), fully unchanged.
 // ---------------------------------------------------------------------------
 const { pickProblemLetter, PROBLEM_LETTERS } = require('./problemSelect.js');
+const { escapeHtml, linkifyPracticeLink } = require('./chatLinkify.js');
 const PROBLEM_LETTERS_FOR_REHYDRATE = PROBLEM_LETTERS;
 
 const screeningParams = new URLSearchParams(window.location.search);
@@ -895,7 +896,11 @@ const chatSendBtn = document.getElementById('chat-send-btn');
 function appendChatMessage(text, role) {
   const div = document.createElement('div');
   div.className = `chat-msg chat-msg-${role}`;
-  div.textContent = text;
+  if (role === 'bot') {
+    div.innerHTML = linkifyPracticeLink(escapeHtml(text), window.location.origin);
+  } else {
+    div.textContent = text;
+  }
   chatHistoryEl.appendChild(div);
   chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
   return div;

@@ -50,5 +50,24 @@ for (let i = 0; i < 400; i++) {
 }
 check('all 4 letters appeared across 400 real-random trials', seen.size === 4);
 
+const { isInvalidProblemParam, isInvalidMilestoneParam } = require('./src/problemSelect.js');
+
+// isInvalidProblemParam — Section 6 item 4
+check('missing problem param is NOT invalid', isInvalidProblemParam(null) === false);
+check('empty-string problem param is NOT invalid', isInvalidProblemParam('') === false);
+check('undefined problem param is NOT invalid', isInvalidProblemParam(undefined) === false);
+check('valid uppercase problem param is NOT invalid', isInvalidProblemParam('A') === false);
+check('valid lowercase problem param is NOT invalid', isInvalidProblemParam('b') === false);
+check('garbage letter problem param IS invalid', isInvalidProblemParam('Z') === true);
+check('multi-char garbage problem param IS invalid', isInvalidProblemParam('XX') === true);
+
+// isInvalidMilestoneParam — Section 6 item 4
+check('missing milestone param is NOT invalid', isInvalidMilestoneParam(null) === false);
+check('empty-string milestone param is NOT invalid', isInvalidMilestoneParam('') === false);
+check('valid milestone param is NOT invalid', isInvalidMilestoneParam('basic') === false);
+check('valid "advanced" milestone param is NOT invalid', isInvalidMilestoneParam('advanced') === false);
+check('garbage milestone param IS invalid', isInvalidMilestoneParam('expert') === true);
+check('wrong-case valid-looking milestone param IS invalid', isInvalidMilestoneParam('Basic') === true);
+
 console.log(`\n${pass}/${fail} (pass/fail)`);
 if (fail > 0) process.exit(1);

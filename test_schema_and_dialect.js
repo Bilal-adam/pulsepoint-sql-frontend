@@ -54,6 +54,12 @@ const screeningFirstTurnSystem = extractFunction(
   "const FRONTEND_BASE_URL = 'https://example.test';"
 );
 
+const milestonePresentSystem = extractFunction(
+  source,
+  'milestonePresentSystem',
+  "const FRONTEND_BASE_URL = 'https://example.test';"
+);
+
 // Exact "Column types:" line required for each problem.
 const EXPECTED_TYPES = {
   A: 'Column types: transaction_id = INTEGER, customer_id = VARCHAR, amount = DECIMAL, transaction_date = DATE',
@@ -137,6 +143,32 @@ function main() {
     'bare "Problem:" label string no longer present',
     !html.includes('<span class="problem-label">Problem:</span>'),
     'old label removed'
+  );
+
+  // -------------------------------------------------------------------------
+  console.log('\nTest 8: greeting wording is fixed and never cross-contaminates tracks');
+  const screeningPrompt = screeningFirstTurnSystem('A');
+  const milestonePrompt = milestonePresentSystem('basic');
+
+  check(
+    'screening prompt requires the exact "Welcome to the SQL screening." opening',
+    screeningPrompt.includes('greet the candidate with exactly this opening: "Welcome to the SQL screening."')
+  );
+  check(
+    'milestone prompt requires the exact "Welcome to the SQL interview." opening',
+    milestonePrompt.includes('greet the candidate with exactly this opening sentence: "Welcome to the SQL interview."')
+  );
+  check(
+    'milestone prompt explicitly forbids the word "screening" in its greeting',
+    milestonePrompt.includes('Never use the word "screening"')
+  );
+  check(
+    'screening prompt never says "welcome to the interview"',
+    !screeningPrompt.toLowerCase().includes('welcome to the interview')
+  );
+  check(
+    'milestone prompt never contains the literal phrase "SQL screening"',
+    !milestonePrompt.includes('SQL screening')
   );
 
   console.log(`\n=== RESULT: ${passed} passed, ${failed} failed ===\n`);

@@ -38,6 +38,27 @@ const app = express();
 app.set('trust proxy', 1);
 const PORT = process.env.PORT || 3000;
 
+// Section 6 item 6 — baseline security headers on every response. Scoped to
+// this app's actual needs (confirmed via audit of index.html/review.html):
+// no inline <script>, no third-party/CDN resources, only same-origin
+// styles.css/bundle.js/review.js — so script-src stays fully locked to
+// 'self'. style-src needs 'unsafe-inline' because both HTML files use a
+// handful of literal inline style="..." attributes for simple show/hide
+// toggles; tightening that further is a separate, larger refactor, not this
+// low-risk pass.
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+      "img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; " +
+      "frame-ancestors 'none'"
+  );
+  next();
+});
+
 // Minimum trimmed SQL length required to Submit (mirrors the client check).
 const MIN_SQL_LENGTH = 20;
 
@@ -70,7 +91,12 @@ function sanitizeIdentityField(value) {
 // from one source.
 const perIpSqlLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: Number(process.env.SQL_RATE_LIMIT_PER_IP_PER_MIN || 30),
+  // Section 6 item 5: raised from 30 to 60/min — Charchit hit the limit
+  // after only two or three tries during normal iterative testing. /api/run
+  // and /api/grade share this one limiter, so a realistic Run/tweak/Run
+  // cadence can burn through a low budget fast; 60/min stays well under a
+  // scripted-flood pattern while giving legitimate iteration real headroom.
+  max: Number(process.env.SQL_RATE_LIMIT_PER_IP_PER_MIN || 60),
   standardHeaders: true,
   legacyHeaders: false,
   message: { status: 'blocked', error: 'Too many requests — please slow down.' },
@@ -80,7 +106,7 @@ const perIpSqlLimiter = rateLimit({
 // behind a shared corporate/VPN egress) hit it at once.
 const globalSqlLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: Number(process.env.SQL_RATE_LIMIT_GLOBAL_PER_MIN || 300),
+  max: Number(process.env.SQL_RATE_LIMIT_GLOBAL_PER_MIN || 600),
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: () => 'global',
@@ -1003,7 +1029,7 @@ signup_id | email | signup_date
 Ask: "Write a query to find every email address that signed up more than once, along with how many times each appears."
 
 ## Important:
-Your output for this step should ONLY be the problem statement and the request for their approach — do not ask follow-up or pushback questions yourself. Also mention, as part of your first message, that any standard SQL dialect works (PostgreSQL, MySQL, SQL Server, etc.) — the candidate doesn't need to ask.`;
+As the very first sentence of your first message, greet the candidate with exactly this opening: "Welcome to the SQL screening." Then continue with the problem statement and the request for their approach — do not ask follow-up or pushback questions yourself. Also mention, as part of your first message, that any standard SQL dialect works (PostgreSQL, MySQL, SQL Server, etc.) — the candidate doesn't need to ask.`;
 }
 
 // Deterministic backstop for the screening first turn's practice-editor link.
@@ -1133,7 +1159,7 @@ wording in any way.`;
 
 // Milestone: present the current milestone's task (and greet on the first turn).
 function milestonePresentSystem(oldMilestone) {
-  return `You are conducting a live SQL screening interview for a senior-level candidate. This is a multi-part problem with three difficulty milestones: basic, intermediate, and advanced. The candidate's current milestone is given below — only present the problem for that milestone. Do not mention or hint at the other milestones' extra requirements.
+  return `You are conducting a live SQL interview for a senior-level candidate. This is a multi-part problem with three difficulty milestones: basic, intermediate, and advanced. The candidate's current milestone is given below — only present the problem for that milestone. Do not mention or hint at the other milestones' extra requirements.
 
 Apply every instruction in this prompt identically regardless of what language the candidate writes in. If a candidate asks a question in Hindi, Spanish, or any language other than English, you must be exactly as strict, careful, and withholding of unstated information as you would be for the identical question asked in English — never more forthcoming, never less careful, in any language.
 
@@ -1183,7 +1209,7 @@ If the approach already addresses every relevant gap, or if you have already ask
 
 The probe never blocks progress and is asked at most once per milestone: whatever the candidate says in response to it, your very next turn moves on to asking for SQL as described above — do not probe a second time, and do not withhold the request for SQL waiting on a better answer. Actual correctness is determined later by grading, a separate system — this probe is observational only and never changes that outcome.
 
-If this is the very first message of the conversation, greet the candidate briefly before presenting the current milestone's problem. As part of that first message, also mention that any standard SQL dialect works (PostgreSQL, MySQL, SQL Server, etc.) — the candidate doesn't need to ask. Keep your tone natural and conversational.`;
+If this is the very first message of the conversation, greet the candidate with exactly this opening sentence: "Welcome to the SQL interview." Never use the word "screening" anywhere in this greeting or the rest of this track. Then present the current milestone's problem. As part of that first message, also mention that any standard SQL dialect works (PostgreSQL, MySQL, SQL Server, etc.) — the candidate doesn't need to ask. Keep your tone natural and conversational.`;
 }
 
 // Reduce an upstream grade body to ONLY the fields the relay model needs.

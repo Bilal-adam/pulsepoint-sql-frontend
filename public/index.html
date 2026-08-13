@@ -53,7 +53,7 @@
 
     <main class="panes">
       <!-- Left pane: SQL editor + actions -->
-      <section class="pane pane-left">
+      <section class="pane pane-left" role="region" aria-label="SQL Editor">
         <div class="pane-header">
           <span class="pane-title">SQL Editor</span>
           <div class="actions">
@@ -61,15 +61,15 @@
             <button id="submit-btn" class="btn btn-submit" type="button">Submit</button>
           </div>
         </div>
-        <div id="editor" class="editor"></div>
+        <div id="editor" class="editor" role="textbox" aria-label="SQL query editor"></div>
       </section>
 
       <!-- Middle pane: results / messages -->
-      <section class="pane pane-right">
+      <section class="pane pane-right" role="region" aria-label="Query Output">
         <div class="pane-header">
           <span class="pane-title">Output</span>
         </div>
-        <div id="output" class="output">
+        <div id="output" class="output" aria-live="polite" aria-label="Query results">
           <div class="message info">Write a query and click Run.</div>
         </div>
       </section>
@@ -77,11 +77,11 @@
       <!-- Right pane: in-page chat with the assistant bot (screening or
            milestone, per the ?stage= URL param). Wired to /api/chat/message
            by main.js; auto-loads the bot's opening message on page load. -->
-      <section class="pane pane-chat">
+      <section class="pane pane-chat" role="region" aria-label="Assistant Chat">
         <div class="pane-header">
           <span class="pane-title">Assistant</span>
         </div>
-        <div id="chat-history" class="chat-history"></div>
+        <div id="chat-history" class="chat-history" aria-live="polite" aria-label="Conversation with assistant"></div>
         <div class="chat-input-row">
           <input
             id="chat-input"
@@ -89,6 +89,7 @@
             type="text"
             placeholder="Message the assistant…"
             autocomplete="off"
+            aria-label="Message the assistant"
           />
           <button id="chat-send-btn" class="btn btn-run" type="button">Send</button>
         </div>

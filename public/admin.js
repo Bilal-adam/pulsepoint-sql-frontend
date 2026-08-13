@@ -151,7 +151,7 @@ async function handleCopyLink() {
 // ---------------------------------------------------------------------------
 // Roster table.
 // ---------------------------------------------------------------------------
-const ROSTER_COLUMNS = ['Name', 'Email', 'Stage', 'Problem', 'Created At', 'Used?', 'Used At', 'Review'];
+const ROSTER_COLUMNS = ['Name', 'Email', 'Stage', 'Problem', 'Created At', 'Used?', 'Used At', 'Consuming IP', 'Possible Duplicate', 'Review'];
 
 function renderRoster(roster) {
   const container = $('roster-content');
@@ -202,6 +202,21 @@ function renderRoster(roster) {
     const usedAtTd = document.createElement('td');
     usedAtTd.textContent = fmt(entry.usedAt);
     tr.appendChild(usedAtTd);
+
+    const ipTd = document.createElement('td');
+    ipTd.textContent = fmt(entry.consumingIp);
+    tr.appendChild(ipTd);
+
+    const dupTd = document.createElement('td');
+    if (Array.isArray(entry.possibleDuplicateOf) && entry.possibleDuplicateOf.length > 0) {
+      const dupBadge = document.createElement('span');
+      dupBadge.className = 'badge-duplicate';
+      dupBadge.textContent = `Possible match: ${entry.possibleDuplicateOf.join(', ')}`;
+      dupTd.appendChild(dupBadge);
+    } else {
+      dupTd.textContent = '—';
+    }
+    tr.appendChild(dupTd);
 
     const reviewTd = document.createElement('td');
     if (entry.reviewUrl) {

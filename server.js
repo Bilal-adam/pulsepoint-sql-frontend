@@ -846,6 +846,13 @@ function newSessionObject(stage, candidateName = null, candidateEmail = null) {
     // resets, signal history is complete" apart from "signal history may be
     // incomplete due to a reset." Never shown to or influenced by the
     // candidate.
+    // Raw IP + User-Agent captured at session-creation time (POST
+    // /api/session/new), for reviewer-only device/region visibility
+    // (Section 5c). Never shown to or influenced by the candidate, never
+    // used in grading. null until the session-creation handler fills it in
+    // (e.g. the getOrCreateChatSession defensive-reset fallback path never
+    // sets this, by design — only the real /api/session/new entrypoint does).
+    deviceInfo: null,
     resetEvents: [],
   };
 }
@@ -1693,6 +1700,8 @@ app.get('/api/session/:conversation_id/integrity-summary', async (req, res) => {
     created_at: session.createdAt,
     candidate_name: session.candidateName ?? null,
     candidate_email: session.candidateEmail ?? null,
+    // Section 5c — reviewer-only, never surfaced to the candidate UI.
+    device_info: session.deviceInfo ?? null,
     submissions: runSignals.map((r) => ({
       source: r.source,
       milestone: r.milestone ?? null,
@@ -1767,6 +1776,11 @@ app.post('/api/admin/otp/generate', async (req, res) => {
     used: false,
     usedAt: null,
     cid: null,
+    // Filled in at consumption time (POST /api/session/new) — Section 5c.
+    // Reviewer-only visibility, never shown to candidates, never blocks
+    // anything.
+    consumingIp: null,
+    consumingUserAgent: null,
   };
 
   await saveOtp(code, record);
@@ -1790,7 +1804,33 @@ app.post('/api/admin/otp/generate', async (req, res) => {
 app.get('/api/admin/otp/list', async (req, res) => {
   if (!requireAdminAuth(req, res)) return;
   const roster = await loadRoster();
-  const withReviewUrl = roster.map((r) => ({
+
+  // Section 5c(i): flag entries whose consuming IP matches another USED
+  // entry with a DIFFERENT candidate name — the "same person retested under
+  // a different name" signal. Advisory only: surfaced to the reviewer as a
+  // list of codes, never blocks anything, never shown to candidates.
+  // Normalizes name (trim + lowercase) and requires both entries to have a
+  // non-null consumingIp so two links neither one has been consumed yet
+  // never falsely match each other.
+  const normName = (n) => (typeof n === 'string' ? n.trim().toLowerCase() : '');
+  const withDuplicates = roster.map((entry) => {
+    const possibleDuplicateOf = [];
+    if (entry.used && entry.consumingIp) {
+      roster.forEach((other) => {
+        if (
+          other.code !== entry.code &&
+          other.used &&
+          other.consumingIp === entry.consumingIp &&
+          normName(other.candidateName) !== normName(entry.candidateName)
+        ) {
+          possibleDuplicateOf.push(other.code);
+        }
+      });
+    }
+    return { ...entry, possibleDuplicateOf };
+  });
+
+  const withReviewUrl = withDuplicates.map((r) => ({
     ...r,
     reviewUrl: r.cid ? `/review.html?cid=${encodeURIComponent(r.cid)}` : null,
   }));
@@ -1841,12 +1881,23 @@ app.post('/api/session/new', async (req, res) => {
 
   const id = generateSid();
   const session = newSessionObject(stage, candidateName, candidateEmail);
+  // Section 5c: capture IP + User-Agent for every session, OTP or not.
+  // req.ip reflects the real client via Render's X-Forwarded-For, same as
+  // the existing rate limiters (see `app.set('trust proxy', 1)` above).
+  // Reviewer-only — never sent back to the candidate in any response shape.
+  session.deviceInfo = {
+    ip: req.ip || null,
+    userAgent: req.get('user-agent') || null,
+    capturedAt: new Date().toISOString(),
+  };
   await saveSession(id, session);
 
   if (otp && otpRecord) {
     otpRecord.used = true;
     otpRecord.usedAt = new Date().toISOString();
     otpRecord.cid = id;
+    otpRecord.consumingIp = session.deviceInfo.ip;
+    otpRecord.consumingUserAgent = session.deviceInfo.userAgent;
     await saveOtp(otp, otpRecord).catch((err) => {
       console.warn(`[otp] failed to persist consumption for ${otp}: ${err.message}`);
     });

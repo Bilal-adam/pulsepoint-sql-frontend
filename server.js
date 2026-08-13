@@ -1048,7 +1048,7 @@ signup_id | email | signup_date
 Ask: "Write a query to find every email address that signed up more than once, along with how many times each appears."
 
 ## Important:
-As the very first sentence of your first message, greet the candidate with exactly this opening: "Welcome to the SQL screening." Then continue with the problem statement and the request for their approach — do not ask follow-up or pushback questions yourself. Also mention, as part of your first message, that any standard SQL dialect works (PostgreSQL, MySQL, SQL Server, etc.) — the candidate doesn't need to ask.`;
+As the very first sentence of your first message, greet the candidate with exactly this opening: "Welcome to the SQL screening." Then continue with the problem statement and the request for their approach — do not ask follow-up or pushback questions yourself. Also mention, as part of your first message, that this uses standard MySQL syntax — the candidate doesn't need to ask.`;
 }
 
 // Deterministic backstop for the screening first turn's practice-editor link.
@@ -1228,7 +1228,7 @@ If the approach already addresses every relevant gap, or if you have already ask
 
 The probe never blocks progress and is asked at most once per milestone: whatever the candidate says in response to it, your very next turn moves on to asking for SQL as described above — do not probe a second time, and do not withhold the request for SQL waiting on a better answer. Actual correctness is determined later by grading, a separate system — this probe is observational only and never changes that outcome.
 
-If this is the very first message of the conversation, greet the candidate with exactly this opening sentence: "Welcome to the SQL interview." Never use the word "screening" anywhere in this greeting or the rest of this track. Then present the current milestone's problem. As part of that first message, also mention that any standard SQL dialect works (PostgreSQL, MySQL, SQL Server, etc.) — the candidate doesn't need to ask. Keep your tone natural and conversational.`;
+If this is the very first message of the conversation, greet the candidate with exactly this opening sentence: "Welcome to the SQL interview." Never use the word "screening" anywhere in this greeting or the rest of this track. Then present the current milestone's problem. As part of that first message, also mention that this uses standard MySQL syntax — the candidate doesn't need to ask. Keep your tone natural and conversational.`;
 }
 
 // Reduce an upstream grade body to ONLY the fields the relay model needs.

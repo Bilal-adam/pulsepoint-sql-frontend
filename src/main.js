@@ -471,13 +471,13 @@ const PROBLEM_TABLES = {
     ],
   },
   D: {
-    table: 'exam_scores',
-    columns: ['student_id', 'class_id', 'score'],
+    table: 'user_signups',
+    columns: ['signup_id', 'email', 'signup_date'],
     rows: [
-      ['S1', 'C1', 95],
-      ['S2', 'C1', 95],
-      ['S3', 'C1', 88],
-      ['S4', 'C1', 80],
+      [1, 'a@example.com', '2024-01-01'],
+      [2, 'b@example.com', '2024-01-02'],
+      [3, 'a@example.com', '2024-01-05'],
+      [4, 'c@example.com', '2024-01-03'],
     ],
   },
 };

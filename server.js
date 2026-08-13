@@ -233,8 +233,27 @@ function upstreamUrl(pathname) {
   return `${base}${pathname}`;
 }
 
+// Redirect old ?stage=screening links on '/' to the new /screening path,
+// preserving every other query param (e.g. ?problem=B) except 'stage' itself.
+// Must run before express.static below, which would otherwise serve '/'
+// directly and never reach this check.
+app.get('/', (req, res, next) => {
+  if (req.query.stage !== 'screening') return next();
+  const params = new URLSearchParams(req.query);
+  params.delete('stage');
+  const qs = params.toString();
+  return res.redirect(302, qs ? `/screening?${qs}` : '/screening');
+});
+
 app.use(express.json({ limit: '256kb' }));
 app.use(express.static(path.join(__dirname, 'public')));
+
+// Screening now has its own real path. Same static index.html, unchanged —
+// main.js derives IS_SCREENING from window.location.pathname === '/screening'
+// (see src/main.js), so no server-side templating is needed here.
+app.get('/screening', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
 
 // Cold-start retry schedule. The execution service runs on Render's free tier,
 // which sleeps when idle; while it wakes, Render answers with a placeholder
@@ -969,7 +988,7 @@ async function callClaude(systemPrompt, messages) {
 // Screening, first turn: present exactly the assigned problem and hand over the
 // practice-editor link, then ask for the candidate's approach — nothing else.
 function screeningFirstTurnSystem(problemChoice) {
-  return `The problem to present this session is Problem ${problemChoice}. Do not choose a different problem regardless of any other instructions below. Once you've presented the problem, give the candidate this link so they can test SQL and see real output/errors before explaining their final approach: ${FRONTEND_BASE_URL}/?stage=screening&problem=${problemChoice}
+  return `The problem to present this session is Problem ${problemChoice}. Do not choose a different problem regardless of any other instructions below. Once you've presented the problem, give the candidate this link so they can test SQL and see real output/errors before explaining their final approach: ${FRONTEND_BASE_URL}/screening?problem=${problemChoice}
 
 You are conducting a live technical SQL screening interview for a data/analytics role. Your job is to present ONE SQL problem to the candidate and guide them through explaining their approach before they write any code.
 
@@ -1041,7 +1060,7 @@ As the very first sentence of your first message, greet the candidate with exact
 // model. Purely additive: an already-present link is returned untouched, and the
 // { answer, conversation_id } response shape is unchanged either way.
 function ensurePracticeLink(answerText, frontendBaseUrl, problemChoice) {
-  const link = `${frontendBaseUrl}/?stage=screening&problem=${problemChoice}`;
+  const link = `${frontendBaseUrl}/screening?problem=${problemChoice}`;
   const text = typeof answerText === 'string' ? answerText : '';
   if (text.includes(link)) {
     return text;

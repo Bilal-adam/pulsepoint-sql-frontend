@@ -280,7 +280,8 @@ initMilestoneFromUrl();
 const PROBLEM_LETTERS_FOR_REHYDRATE = PROBLEM_LETTERS;
 
 const screeningParams = new URLSearchParams(window.location.search);
-const IS_SCREENING = screeningParams.get('stage') === 'screening';
+const IS_SCREENING =
+  screeningParams.get('stage') === 'screening' || window.location.pathname === '/screening';
 
 // Captured from the raw param before pickProblemLetter() resolves it to a
 // concrete letter — true only when a problem param was present but did not
@@ -301,48 +302,6 @@ let PROBLEM_LETTER = (() => {
   }
   return chosen;
 })();
-
-// Cross-track nav: point the header link at whichever track this page is NOT in,
-// so a candidate or stakeholder can discover the other one. Purely navigational —
-// touches nothing in the grading or chat paths.
-function initTrackNav() {
-  const link = document.getElementById('track-nav-link');
-  if (!link) return;
-
-  // Carry the current query string across the switch rather than dropping it, so
-  // params like ?milestone= survive. Cloned from window.location.search so the
-  // module-level screeningParams is left untouched.
-  const params = new URLSearchParams(window.location.search);
-
-  if (IS_SCREENING) {
-    link.textContent = 'Switch to Milestone track';
-    // 'stage' and 'problem' are screening-only; everything else is preserved.
-    params.delete('stage');
-    params.delete('problem');
-  } else {
-    link.textContent = 'Switch to Screening track';
-    // 'milestone' is harmless in screening mode, so it is deliberately kept.
-    params.set('stage', 'screening');
-  }
-
-  const query = params.toString();
-  link.href = query ? `/?${query}` : '/';
-
-  // Warn before a track switch would silently discard SQL the candidate has
-  // actually written. Only fires when the editor differs from the untouched
-  // starter query — clicking the link with no changes navigates immediately,
-  // same as before this fix.
-  link.addEventListener('click', (event) => {
-    const hasCustomSql = getSql().trim().length > 0 && getSql() !== STARTER_SQL;
-    if (!hasCustomSql) return;
-    const proceed = window.confirm(
-      'Switching tracks will clear your current SQL. Continue?'
-    );
-    if (!proceed) event.preventDefault();
-  });
-}
-
-initTrackNav();
 
 // ---------------------------------------------------------------------------
 // Output rendering helpers

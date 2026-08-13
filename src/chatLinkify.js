@@ -19,10 +19,24 @@ function escapeRegex(str) {
 // page's own origin (e.g. window.location.origin), so this stays correct
 // automatically across hosts (Render today, Plume or anywhere else later)
 // with zero hardcoding.
+//
+// Three link shapes are recognized:
+//   - new screening shape: ${origin}/screening?problem=X (what
+//     ensurePracticeLink() and the system prompt emit now that screening has
+//     its own real path)
+//   - old screening shape: ${origin}/?stage=screening&problem=X (still valid
+//     for any already-in-flight sessions started before that change; the
+//     server still 302-redirects these to the new path, but a session's
+//     already-sent chat history keeps the old string verbatim)
+//   - milestone shape: ${origin}?milestone=basic|intermediate|advanced
 function buildPracticeLinkRegex(allowedOrigin) {
   const escapedOrigin = escapeRegex(escapeHtml(allowedOrigin));
   return new RegExp(
-    `${escapedOrigin}\\/?\\?(?:stage=screening&amp;problem=[A-Za-z]+|milestone=(?:basic|intermediate|advanced))\\S*`,
+    `${escapedOrigin}(?:` +
+      `\\/screening\\?problem=[A-Za-z]+` +
+      `|\\/?\\?stage=screening&amp;problem=[A-Za-z]+` +
+      `|\\/?\\?milestone=(?:basic|intermediate|advanced)` +
+      `)\\S*`,
     'g'
   );
 }

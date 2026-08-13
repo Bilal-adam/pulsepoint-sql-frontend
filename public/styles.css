@@ -243,6 +243,21 @@ body {
   margin-bottom: 12px;
 }
 
+/* Section 5c(i) — admin roster "possible duplicate" flag. Same warning
+   convention as .sample-label above: advisory, never blocking. */
+.badge-duplicate {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: #fbbf24;
+  background: rgba(217, 119, 6, 0.15);
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+  padding: 2px 7px;
+}
+
 .table-wrap {
   overflow-x: auto;
   border: 1px solid var(--border);

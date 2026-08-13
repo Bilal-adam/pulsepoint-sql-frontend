@@ -247,6 +247,32 @@ function renderResetSummary(resetSummary) {
 }
 
 // ---------------------------------------------------------------------------
+// Device / network (device_info) — Section 5c. Reviewer-only, never shown
+// to or influenced by the candidate.
+// ---------------------------------------------------------------------------
+function renderDeviceInfo(deviceInfo) {
+  const container = $('device-info-content');
+  clearChildren(container);
+
+  if (!deviceInfo || (!deviceInfo.ip && !deviceInfo.userAgent)) {
+    container.appendChild(createEmptyState('No device info captured for this session'));
+    return;
+  }
+
+  const ipLine = document.createElement('div');
+  ipLine.textContent = `IP: ${fmt(deviceInfo.ip)}`;
+  container.appendChild(ipLine);
+
+  const uaLine = document.createElement('div');
+  uaLine.textContent = `User-Agent: ${fmt(deviceInfo.userAgent)}`;
+  container.appendChild(uaLine);
+
+  const capturedLine = document.createElement('div');
+  capturedLine.textContent = `Captured: ${fmt(deviceInfo.capturedAt)}`;
+  container.appendChild(capturedLine);
+}
+
+// ---------------------------------------------------------------------------
 // Header / status line.
 // ---------------------------------------------------------------------------
 function renderHeader(cid, data) {
@@ -318,6 +344,7 @@ async function main() {
   renderBehavioralTotals(data.paste_summary, data.focus_summary);
   renderPushbackSummary(data.screening_pushback_summary);
   renderResetSummary(data.reset_summary);
+  renderDeviceInfo(data.device_info);
   showContent();
 }
 

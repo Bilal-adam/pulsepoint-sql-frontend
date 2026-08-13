@@ -265,6 +265,11 @@ const MILESTONE_PARAM_WAS_INVALID = isInvalidMilestoneParam(
   new URLSearchParams(window.location.search).get('milestone')
 );
 
+// Single-use OTP link code (Section 5a + 5b), read once here and sent with
+// every createSession() call. Empty string when absent — matches every other
+// URL-param read on this page.
+const OTP_PARAM = new URLSearchParams(window.location.search).get('otp') || '';
+
 initMilestoneFromUrl();
 
 // ---------------------------------------------------------------------------
@@ -682,6 +687,15 @@ const PROBLEM_PARAM_INVALID_NOTICE =
 const MILESTONE_PARAM_INVALID_NOTICE =
   "The milestone link you used wasn't recognized, so the default milestone was kept.";
 
+// Shown when a single-use OTP link (Section 5a + 5b) is rejected outright —
+// the UI locks permanently in this case (see startBootstrap() below), so
+// these are the last thing the candidate sees, not a one-time notice above
+// an otherwise-working session.
+const OTP_INVALID_NOTICE =
+  'This link is not valid. Please contact your recruiter for a new link.';
+const OTP_USED_NOTICE =
+  'This link has already been used. Please contact your recruiter for a new link.';
+
 // Random per-session identifier required by Dify as its "user" field. Distinct
 // from any milestone-tracking user_id used elsewhere. Uses crypto.randomUUID()
 // when available, with a plain RFC-4122-v4 fallback.
@@ -727,8 +741,19 @@ async function createSession(stage) {
   const res = await fetch('/api/session/new', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ stage, candidateName, candidateEmail }),
+    body: JSON.stringify({ stage, candidateName, candidateEmail, otp: OTP_PARAM }),
   });
+  if (!res.ok) {
+    let data = null;
+    try {
+      data = await res.json();
+    } catch (_e) {
+      // fall through with data === null
+    }
+    const err = new Error('session_create_failed');
+    err.otpError = data && data.error ? data.error : 'unknown';
+    throw err;
+  }
   const data = await res.json();
   return (data && data.conversation_id) || '';
 }
@@ -763,9 +788,13 @@ async function bootstrapSession() {
   try {
     chatConversationId = await createSession(stage);
     if (chatConversationId) setSessionIdInUrl(chatConversationId);
-  } catch (_e) {
-    // Leave chatConversationId as-is; the chat handler still mints one on its
-    // first turn, so the interview degrades to pre-persistence behavior.
+  } catch (e) {
+    if (e && (e.otpError === 'otp_invalid' || e.otpError === 'otp_used')) {
+      return { otpLocked: e.otpError };
+    }
+    // Any other failure: leave chatConversationId as-is; the chat handler
+    // still mints one on its first turn, so the interview degrades to
+    // pre-persistence behavior.
   }
   return null;
 }
@@ -989,6 +1018,14 @@ if (chatHistoryEl && chatInputEl && chatSendBtn) {
     setChatBusy(true);
     bootstrapSession()
       .then((restored) => {
+        if (restored && restored.otpLocked) {
+          const notice =
+            restored.otpLocked === 'otp_used' ? OTP_USED_NOTICE : OTP_INVALID_NOTICE;
+          appendChatMessage(notice, 'notice');
+          setBusy(true); // permanently disables Run/Submit
+          setChatBusy(true); // permanently disables chat input/send
+          return; // no opening turn, no session, nothing further
+        }
         if (IS_SCREENING && PROBLEM_PARAM_WAS_INVALID) {
           appendChatMessage(PROBLEM_PARAM_INVALID_NOTICE, 'notice');
         }

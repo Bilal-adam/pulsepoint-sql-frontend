@@ -154,6 +154,14 @@ if (!ANTHROPIC_API_KEY) {
 const FRONTEND_BASE_URL =
   process.env.FRONTEND_BASE_URL || 'https://pulsepoint-sql-frontend.onrender.com';
 
+// Shared secret required for /api/admin/otp/* (link generation + roster).
+// Fails closed (503) when unset — see requireAdminAuth() below — never opens
+// the admin surface by default.
+const ADMIN_SECRET = process.env.ADMIN_SECRET || '';
+
+// How long an unused OTP link remains valid, in seconds. Default 30 days.
+const OTP_TTL_SECONDS = Number(process.env.OTP_TTL_SECONDS || 2592000);
+
 // ---------------------------------------------------------------------------
 // Session persistence — Upstash Redis over its REST API.
 //
@@ -225,6 +233,11 @@ async function redisSet(key, value, ttlSeconds = SESSION_TTL_SECONDS) {
 // Server-generated session id. Never accepted from the client unverified.
 function generateSid() {
   return crypto.randomUUID();
+}
+
+// Server-generated OTP code. Never accepted from the client unverified.
+function generateOtpCode() {
+  return crypto.randomBytes(9).toString('base64url'); // ~12 url-safe chars
 }
 
 // Normalize base URL so we can safely append paths regardless of trailing slash.
@@ -857,6 +870,66 @@ async function loadSession(id) {
 async function saveSession(id, session) {
   conversations.set(id, session);
   await redisSet(sessionKey(id), session);
+}
+
+// ---------------------------------------------------------------------------
+// OTP single-use links + admin roster (Section 5a + 5b combined).
+//
+// Mirrors the conversations Map + loadSession/saveSession pattern above.
+// Cache-first, Redis best-effort. With Redis unconfigured (e.g. disposable
+// test instances), this degrades to pure in-memory for the life of the
+// process — same as sessions already do.
+// ---------------------------------------------------------------------------
+const otpCache = new Map();          // code -> record
+let otpRosterCache = null;           // array, null until first load
+
+function otpKey(code) {
+  return `otp:code:${code}`;
+}
+const OTP_ROSTER_KEY = 'otp:roster';
+
+async function loadOtp(code) {
+  if (typeof code !== 'string' || !code) return undefined;
+  const cached = otpCache.get(code);
+  if (cached) return cached;
+  const stored = await redisGet(otpKey(code));
+  if (stored) {
+    otpCache.set(code, stored);
+    return stored;
+  }
+  return undefined;
+}
+
+async function saveOtp(code, record) {
+  otpCache.set(code, record);
+  await redisSet(otpKey(code), record, OTP_TTL_SECONDS);
+}
+
+async function loadRoster() {
+  if (otpRosterCache) return otpRosterCache;
+  const stored = await redisGet(OTP_ROSTER_KEY);
+  otpRosterCache = Array.isArray(stored) ? stored : [];
+  return otpRosterCache;
+}
+
+async function saveRoster(roster) {
+  otpRosterCache = roster;
+  await redisSet(OTP_ROSTER_KEY, roster, OTP_TTL_SECONDS);
+}
+
+// Fails closed: an unset ADMIN_SECRET means the admin surface is disabled
+// entirely (503), never open. A configured secret must match exactly via the
+// x-admin-secret header, or the request is rejected (401).
+function requireAdminAuth(req, res) {
+  if (!ADMIN_SECRET) {
+    res.status(503).json({ error: 'admin_not_configured' });
+    return false;
+  }
+  if (req.get('x-admin-secret') !== ADMIN_SECRET) {
+    res.status(401).json({ error: 'unauthorized' });
+    return false;
+  }
+  return true;
 }
 
 // Look up an existing session by id, or create a fresh stage-appropriate one.
@@ -1660,24 +1733,138 @@ app.get('/api/session/:conversation_id/integrity-summary', async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// POST /api/admin/otp/generate — mint a single-use candidate link + its
+// roster entry, in one call (Section 5a + 5b combined: generating a link IS
+// the roster entry). Requires ADMIN_SECRET via the x-admin-secret header.
+// ---------------------------------------------------------------------------
+app.post('/api/admin/otp/generate', async (req, res) => {
+  if (!requireAdminAuth(req, res)) return;
+
+  const body = req.body || {};
+  const stage = body.stage === 'screening' ? 'screening' : body.stage === 'milestone' ? 'milestone' : null;
+  if (!stage) {
+    return res.status(400).json({ error: 'stage must be "screening" or "milestone"' });
+  }
+
+  const problem =
+    stage === 'screening' && ['A', 'B', 'C', 'D'].includes(String(body.problem || '').toUpperCase())
+      ? String(body.problem).toUpperCase()
+      : null;
+
+  const candidateName = sanitizeIdentityField(body.candidateName);
+  const candidateEmail = sanitizeIdentityField(body.candidateEmail);
+  const createdBy = sanitizeIdentityField(body.createdBy);
+
+  const code = generateOtpCode();
+  const record = {
+    code,
+    candidateName,
+    candidateEmail,
+    stage,
+    problem,
+    createdAt: new Date().toISOString(),
+    createdBy,
+    used: false,
+    usedAt: null,
+    cid: null,
+  };
+
+  await saveOtp(code, record);
+  const roster = await loadRoster();
+  roster.unshift(record);
+  await saveRoster(roster);
+
+  const base = (FRONTEND_BASE_URL || '').replace(/\/+$/, '');
+  const link =
+    stage === 'screening'
+      ? `${base}/screening?otp=${code}${problem ? `&problem=${problem}` : ''}`
+      : `${base}/?otp=${code}`;
+
+  return res.json({ code, link, record, persisted: redisConfigured() });
+});
+
+// ---------------------------------------------------------------------------
+// GET /api/admin/otp/list — the full roster, for the admin page's table.
+// Requires ADMIN_SECRET via the x-admin-secret header.
+// ---------------------------------------------------------------------------
+app.get('/api/admin/otp/list', async (req, res) => {
+  if (!requireAdminAuth(req, res)) return;
+  const roster = await loadRoster();
+  const withReviewUrl = roster.map((r) => ({
+    ...r,
+    reviewUrl: r.cid ? `/review.html?cid=${encodeURIComponent(r.cid)}` : null,
+  }));
+  return res.json({ roster: withReviewUrl });
+});
+
+// ---------------------------------------------------------------------------
 // POST /api/session/new — mint a session up front, before any chat turn.
 //
 // The practice-editor link opens a page with no session identity of its own, so
 // the editor bootstraps one here and carries it in ?cid=. Body: { stage } —
 // 'screening' or 'milestone' (defaults to 'milestone', the editor's own track).
+//
+// Optional `otp`: a single-use link code from /api/admin/otp/generate. When
+// present, the code must exist, be unused, and match the requested stage, or
+// the session is rejected outright (410) — no session is created or
+// persisted. Consuming a valid code marks it used and links it to the new
+// session id, both in the OTP record and the roster, so the admin page can
+// show "which conversation is which" without a status recheck.
 // ---------------------------------------------------------------------------
 app.post('/api/session/new', async (req, res) => {
   const body = req.body || {};
   const requested = body.stage;
   const stage = requested === 'screening' ? 'screening' : 'milestone';
-  const candidateName = sanitizeIdentityField(body.candidateName);
-  const candidateEmail = sanitizeIdentityField(body.candidateEmail);
+
+  let candidateName = sanitizeIdentityField(body.candidateName);
+  let candidateEmail = sanitizeIdentityField(body.candidateEmail);
+
+  const otp = typeof body.otp === 'string' && body.otp.length > 0 ? body.otp : null;
+  let otpRecord = null;
+
+  if (otp) {
+    otpRecord = await loadOtp(otp);
+    if (!otpRecord) {
+      return res.status(410).json({ error: 'otp_invalid' });
+    }
+    if (otpRecord.used) {
+      return res.status(410).json({ error: 'otp_used' });
+    }
+    if (otpRecord.stage !== stage) {
+      return res.status(410).json({ error: 'otp_invalid' });
+    }
+    // Candidate-typed identity wins if present; OTP identity is only a
+    // fallback/prefill, never an override.
+    if (!candidateName) candidateName = otpRecord.candidateName;
+    if (!candidateEmail) candidateEmail = otpRecord.candidateEmail;
+  }
+
   const id = generateSid();
   const session = newSessionObject(stage, candidateName, candidateEmail);
   await saveSession(id, session);
+
+  if (otp && otpRecord) {
+    otpRecord.used = true;
+    otpRecord.usedAt = new Date().toISOString();
+    otpRecord.cid = id;
+    await saveOtp(otp, otpRecord).catch((err) => {
+      console.warn(`[otp] failed to persist consumption for ${otp}: ${err.message}`);
+    });
+    try {
+      const roster = await loadRoster();
+      const idx = roster.findIndex((r) => r.code === otp);
+      if (idx !== -1) {
+        roster[idx] = otpRecord;
+        await saveRoster(roster);
+      }
+    } catch (err) {
+      console.warn(`[otp] failed to update roster for ${otp}: ${err.message}`);
+    }
+  }
+
   console.log(
     `[session] created ${id} (stage=${stage}, redis=${redisConfigured()}, ` +
-      `identity=${candidateName || candidateEmail ? 'provided' : 'none'})`
+      `identity=${candidateName || candidateEmail ? 'provided' : 'none'}, otp=${otp ? 'consumed' : 'none'})`
   );
   return res.json({ conversation_id: id, stage });
 });

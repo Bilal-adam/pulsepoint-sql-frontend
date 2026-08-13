@@ -493,3 +493,54 @@ tbody tr:nth-child(even) {
   display: flex;
   justify-content: flex-end;
 }
+
+@media (max-width: 768px) {
+  html, body {
+    height: auto;
+    min-height: 100%;
+  }
+
+  body {
+    overflow-y: auto;
+  }
+
+  .panes {
+    flex-direction: column;
+    min-height: auto;
+  }
+
+  .pane {
+    flex: none;
+    width: 100%;
+  }
+
+  .pane-left {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .pane-chat {
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+
+  .editor {
+    min-height: 45vh;
+    max-height: 45vh;
+  }
+
+  .output {
+    min-height: 35vh;
+    max-height: 35vh;
+  }
+
+  .chat-history {
+    min-height: 300px;
+    max-height: 400px;
+  }
+
+  .topbar {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+}

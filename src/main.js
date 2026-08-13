@@ -945,7 +945,13 @@ function appendChatLoading() {
 function setChatBusy(busy) {
   chatInputEl.disabled = busy;
   chatSendBtn.disabled = busy;
-  if (!busy) chatInputEl.focus();
+  // Auto-focusing the chat input is only a convenience on desktop's
+  // side-by-side layout. Below the 769px breakpoint (matching styles.css's
+  // stacked mobile layout, where the page itself scrolls), focusing this
+  // input — which sits at the bottom of a much taller stacked page — drags
+  // the whole viewport down and off the SQL Editor/Output pair on load.
+  const isDesktopWidth = window.matchMedia('(min-width: 769px)').matches;
+  if (!busy && isDesktopWidth) chatInputEl.focus();
 }
 
 // Post one chat turn. `optimistic` controls whether the candidate's own message

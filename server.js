@@ -1296,6 +1296,22 @@ function ensurePracticeLink(answerText, frontendBaseUrl, problemChoice) {
   return `${text}\n\nHere's the link so you can test your SQL and see real output before explaining your approach: ${link}`;
 }
 
+// Deterministic backstop for the post-resolution code-writing invitation.
+// screeningFollowupSystem() instructs the model to invite the candidate to
+// write SQL once shouldInviteCode is true, but — per this project's
+// established pattern with ensurePracticeLink() — model compliance with a
+// single-instance instruction is not reliable at temperature 0.7. This
+// guarantees the invitation and link appear regardless. Purely additive:
+// if the link is already present, the text is returned untouched.
+function ensureWriteSqlInvitation(answerText, frontendBaseUrl, problemChoice) {
+  const link = `${frontendBaseUrl}/screening?problem=${problemChoice}`;
+  const text = typeof answerText === 'string' ? answerText : '';
+  if (text.includes(link)) {
+    return text;
+  }
+  return `${text}\n\nGo ahead and write your SQL now — you can test it in the editor on the left: ${link}`;
+}
+
 // Extracts and removes the hidden pushback-signal tag from a screening
 // followup reply. Failsafe-first: if the marker substring appears anywhere,
 // EVERYTHING from that point onward is dropped from the candidate-facing
@@ -1342,9 +1358,13 @@ function stripPushbackSignal(rawText) {
 
 // Screening, later turns: collapses Dify's Knowledge Retrieval + Extract Concept
 // + Fire Pushback/Fallback into one call, with the curated library inlined.
-function screeningFollowupSystem(runHistoryBlock = '') {
+function screeningFollowupSystem(runHistoryBlock = '', shouldInviteCode = false, problemChoice = '') {
+  const turnCapBlock = shouldInviteCode
+    ? `\n## Approach-discussion is CLOSED for this turn (critical — mirrors the milestone track's single-probe-then-move-on pattern):\n\nYou have already asked and resolved one round of follow-up/pushback questioning about the candidate's approach in an earlier turn. Do NOT ask another question about their approach now, for ANY reason — not a curated trigger, not a generic follow-up, not a new observation. Instead: acknowledge their most recent answer neutrally (no affirming or evaluative language — see Hard Rules below), then explicitly and clearly invite them to write and test their SQL now, restating this exact link so they know where to go: ${FRONTEND_BASE_URL}/screening?problem=${problemChoice}. Say something direct like "Go ahead and write your SQL now — you can test it in the editor on the left before we continue." This is a logistics instruction, not an evaluation of their reasoning or a grade, so it is NOT covered by Hard Rule 1's ban on affirming language — you must give it plainly. Do not ask them anything else in this turn.\n`
+    : `\n## Approach-discussion turn limit (critical): you may ask exactly ONE follow-up/pushback question about the candidate's approach across this entire conversation — curated trigger or generic. Do not plan to ask a second one later.\n`;
+
   return `You are conducting a live SQL screening interview. You have access to the full conversation, including the original problem statement presented earlier.
-${runHistoryBlock}
+${runHistoryBlock}${turnCapBlock}
 
 You have a small curated library of known concepts. For the candidate's most recent message, check whether it matches one of these triggers:
 
@@ -1764,7 +1784,13 @@ app.post('/api/chat/message', async (req, res) => {
         // unaffected.
         answer = ensurePracticeLink(answer, FRONTEND_BASE_URL, session.problemChoice);
       } else {
-        answer = await callClaude(screeningFollowupSystem(formatRunHistoryForPrompt(session)), session.messages);
+        session.screeningFollowupTurns = (session.screeningFollowupTurns || 0) + 1;
+        const shouldInviteCode = !!session.screeningApproachResolved;
+
+        answer = await callClaude(
+          screeningFollowupSystem(formatRunHistoryForPrompt(session), shouldInviteCode, session.problemChoice),
+          session.messages
+        );
         const { cleanText, signal } = stripPushbackSignal(answer);
         answer = cleanText;
         if (signal) {
@@ -1773,6 +1799,28 @@ app.post('/api/chat/message', async (req, res) => {
             ...signal,
             timestamp: new Date().toISOString(),
           });
+        }
+
+        // Resolve the approach-discussion thread so the NEXT turn transitions
+        // to explicitly inviting SQL, mirroring Milestone's single-probe cap.
+        // A curated trigger resolves as soon as it reaches a final verdict
+        // (not 'pending'). A generic-only thread (no curated trigger fired,
+        // e.g. Problem D) resolves after 2 follow-up turns, giving one grace
+        // round consistent with Hard Rule 4's "if they still can't get there,
+        // ask one more neutral question, then move on" allowance.
+        if (!session.screeningApproachResolved) {
+          if (signal && signal.verdict !== 'pending') {
+            session.screeningApproachResolved = true;
+          } else if (!signal && session.screeningFollowupTurns >= 2) {
+            session.screeningApproachResolved = true;
+          }
+        }
+
+        // Deterministic backstop: once this turn was told to invite code,
+        // guarantee the invitation actually appears regardless of model
+        // compliance — same established pattern as ensurePracticeLink().
+        if (shouldInviteCode) {
+          answer = ensureWriteSqlInvitation(answer, FRONTEND_BASE_URL, session.problemChoice);
         }
       }
     } else {

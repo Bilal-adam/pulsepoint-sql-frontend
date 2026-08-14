@@ -135,7 +135,17 @@ async function main() {
 
   // -------------------------------------------------------------------------
   console.log('\nTest 5: mock harness routing unchanged');
-  const mockClaude = extractFunction(source, 'mockClaude');
+  // mockClaude() (as of the run-history-grounding round) opens with
+  // `mockPromptLog.push(systemPrompt); if (mockPromptLog.length > MOCK_PROMPT_LOG_MAX) ...`,
+  // two module-level names declared elsewhere in server.js for test
+  // introspection. Extracting mockClaude in isolation needs both names
+  // declared in scope, or the call below throws ReferenceError — their
+  // actual values are irrelevant here, this just satisfies the references.
+  const mockClaude = extractFunction(
+    source,
+    'mockClaude',
+    'let mockPromptLog = []; const MOCK_PROMPT_LOG_MAX = 50;'
+  );
   check('mockClaude routing key still present in the prompt', prompt.includes(MOCK_ROUTING_KEY));
   const routed = mockClaude(prompt, [{ role: 'user', content: 'what are the datatypes?' }]);
   console.log(`  mockClaude(prompt, ...) -> ${routed}`);

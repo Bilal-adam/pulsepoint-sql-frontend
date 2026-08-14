@@ -539,6 +539,11 @@ async function handleRun() {
       renderTable(data.columns, data.rows);
     } else if (data.status === 'blocked') {
       renderMessage(BLOCKED_MESSAGE, 'error');
+    } else if (data.status === 'expired') {
+      // A session timeout/completion, not a SQL problem — don't lump it under
+      // the "Query didn't run —" prefix below, which implies the query itself
+      // was at fault.
+      renderMessage(data.error || 'Your test session has ended.', 'error');
     } else {
       // query_error (or any other unexpected non-ok status) -> show the real message.
       renderMessage(
@@ -593,6 +598,10 @@ async function handleSubmit() {
       renderMessage(BLOCKED_MESSAGE, 'error');
     } else if (data.overall === 'query_error') {
       renderMessage('Submission error — ' + (data.error || 'Unknown error.'), 'error');
+    } else if (data.overall === 'expired') {
+      // A session timeout/completion, not a submission problem — don't lump it
+      // under the "Submission error —" prefix below.
+      renderMessage(data.error || 'Your test session has ended.', 'error');
     } else {
       // pass / fail / pass_with_warning -> banner, unchanged.
       renderBanner(data.overall);

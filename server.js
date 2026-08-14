@@ -284,10 +284,16 @@ const COLD_START_MAX_ATTEMPTS = COLD_START_RETRY_DELAYS_MS.length + 1;
 
 // Only these statuses mean "still waking" when the body is not JSON. A gateway
 // that has nothing to talk to yet answers 502/503/504; so does Render's
-// placeholder page. A non-JSON 500 is the opposite signal — the service is
-// awake and its handler crashed — so it must fail fast rather than spend 20s
-// retrying and then blame a cold start for a real bug.
-const COLD_START_RETRY_STATUSES = new Set([502, 503, 504]);
+// placeholder page. 429 is included too — confirmed via live Render logs
+// (Aug 14, 2026) that Render's platform layer can return 429 for a
+// free-tier service that is asleep/waking, before the app itself has even
+// started logging requests; this is a platform-level signal, not our own
+// per-IP rate limiter (perIpSqlLimiter), which returns its own JSON body and
+// never reaches this non-JSON branch at all. A non-JSON 500 is the opposite
+// signal — the service is awake and its handler crashed — so it must fail
+// fast rather than spend 40s retrying and then blame a cold start for a real
+// bug.
+const COLD_START_RETRY_STATUSES = new Set([429, 502, 503, 504]);
 
 // Shown to the candidate when the service never woke up in time. Deliberately
 // carries no upstream body: the placeholder HTML is noise to a candidate.

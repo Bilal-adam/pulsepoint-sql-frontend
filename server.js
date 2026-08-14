@@ -66,6 +66,10 @@ const MIN_SQL_LENGTH = 20;
 // against an oversized payload that still fits inside the 256kb JSON envelope.
 const MAX_SQL_LENGTH = Number(process.env.SQL_MAX_LENGTH || 10000);
 
+// Section 5d: bounded per-session cap on how many Run/Submit history entries
+// are retained for chat-grounding purposes. See runHistory in newSessionObject().
+const RUN_HISTORY_MAX = 5;
+
 // Loose sanitizer for the two optional identity fields: trims whitespace
 // and caps length. No format validation on email (a candidate mistyping
 // it is a labeling nuisance, not a security or grading concern) — this
@@ -386,7 +390,7 @@ async function forwardToUpstream(pathname, payload) {
 // POST /api/run  — forward { sql } to {UPSTREAM}/run, pass body through as-is.
 // ---------------------------------------------------------------------------
 app.post('/api/run', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
-  const { sql } = req.body || {};
+  const { sql, conversation_id } = req.body || {};
 
   if (typeof sql !== 'string') {
     return res.status(400).json({
@@ -413,6 +417,23 @@ app.post('/api/run', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
 
   try {
     const { status, body } = await forwardToUpstream('/run', { sql });
+
+    // Section 5d: best-effort run-history capture. Never blocks the response,
+    // never changes it — a missing/unknown conversation_id is a no-op, exactly
+    // like /api/track-event's existing pattern.
+    if (typeof conversation_id === 'string' && conversation_id) {
+      const session = await loadSession(conversation_id);
+      if (session) {
+        pushRunHistory(session, {
+          source: 'run',
+          sql,
+          status: body.status,
+          error: body.status === 'blocked' ? BLOCKED_MESSAGE : body.error,
+        });
+        await saveSession(conversation_id, session);
+      }
+    }
+
     // /run response passes through unchanged EXCEPT that a "blocked" result has
     // its guardrail-specific error replaced with the generic BLOCKED_MESSAGE so
     // the real reason never reaches the client. query_error keeps its real error.
@@ -473,6 +494,41 @@ function computeBehaviorSignal(run_log, page_load_timestamp, sql) {
     time_to_first_run_seconds: timeToFirstRunSeconds,
     bulk_pattern: bulkPattern,
   };
+}
+
+// Append a Run/Submit attempt to a session's bounded run history (Section 5d).
+// Truncates the sql text so a single giant paste can't blow up prompt size —
+// this is a context aid for the chat model, not a full audit log (runSignals
+// already covers the behavioral-cadence signal separately). Mutates in place;
+// caller is responsible for saveSession().
+function pushRunHistory(session, entry) {
+  if (!session || !Array.isArray(session.runHistory)) return;
+  const MAX_SQL_SNIPPET = 800;
+  const sqlText = typeof entry.sql === 'string' ? entry.sql : '';
+  session.runHistory.push({
+    source: entry.source,
+    sql: sqlText.length > MAX_SQL_SNIPPET ? sqlText.slice(0, MAX_SQL_SNIPPET) + '…(truncated)' : sqlText,
+    status: entry.status ?? null,
+    error: typeof entry.error === 'string' ? entry.error.slice(0, 400) : null,
+    timestamp: new Date().toISOString(),
+  });
+  if (session.runHistory.length > RUN_HISTORY_MAX) {
+    session.runHistory.splice(0, session.runHistory.length - RUN_HISTORY_MAX);
+  }
+}
+
+// Render a session's run history as a short, model-readable block for prompt
+// injection. Returns '' (not a placeholder string) when there's no history yet,
+// so callers can simply concatenate without an extra conditional.
+function formatRunHistoryForPrompt(session) {
+  const history = session && Array.isArray(session.runHistory) ? session.runHistory : [];
+  if (history.length === 0) return '';
+  const lines = history.map((h, i) => {
+    const label = h.source === 'submit' ? 'Submit' : 'Run';
+    const outcome = h.error ? `error: ${h.error}` : `status: ${h.status}`;
+    return `${i + 1}. [${label}] sql: ${h.sql.replace(/\s+/g, ' ').trim()} -> ${outcome}`;
+  });
+  return `\n\nRecent editor activity (most recent last, oldest first — this is what the candidate has actually run or submitted in the live editor, not something they typed to you):\n${lines.join('\n')}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -638,6 +694,16 @@ app.post('/api/grade', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
         growth_ratio: behavior.growth_ratio,
         time_to_first_run_seconds: behavior.time_to_first_run_seconds,
         bulk_pattern: behavior.bulk_pattern,
+      });
+
+      // Section 5d: capture this submission in the same bounded run history Run
+      // clicks write to, so the chat model can reference "your last submission"
+      // alongside ad-hoc Run attempts, not just the deterministic grade relay.
+      pushRunHistory(session, {
+        source: 'submit',
+        sql,
+        status: body.overall,
+        error: body.overall === 'blocked' ? BLOCKED_MESSAGE : body.error,
       });
 
       const oldMilestone = session.currentMilestone;
@@ -836,6 +902,14 @@ function newSessionObject(stage, candidateName = null, candidateEmail = null) {
     // Advisory/UX only — never read by /api/run or /api/grade, which always
     // take the sql the client sends in that specific request.
     editorSql: null,
+    // Bounded history of Run/Submit attempts (Section 5d — chatbot grounding in
+    // live editor state). Each entry: { source: 'run'|'submit', sql, status,
+    // error, timestamp }. Capped at RUN_HISTORY_MAX entries (oldest dropped
+    // first) so prompt size stays bounded. Advisory/context only — NEVER
+    // consulted by /api/run or /api/grade for grading itself, only read when
+    // building the chat system prompt for screening follow-ups and milestone
+    // presentation turns.
+    runHistory: [],
     // Rotation position into FAIL_TONE_VARIANTS, so this candidate's
     // consecutive failed submissions never repeat the same next-step sentence.
     failToneIndex: 0,
@@ -964,6 +1038,14 @@ async function getOrCreateChatSession(conversationId, stage) {
   return { id, session, wasReset };
 }
 
+// Test-only introspection log of system prompts handed to mockClaude, so
+// plumbing tests can assert on prompt CONTENT (e.g. that run-history text was
+// actually injected) rather than only on mockClaude's canned return string,
+// which doesn't echo the injected block back. Bounded so a long-running mock
+// server never grows this unboundedly. Never read outside MOCK_CLAUDE mode.
+const mockPromptLog = [];
+const MOCK_PROMPT_LOG_MAX = 50;
+
 // Deterministic stand-in for Claude, used ONLY when MOCK_CLAUDE==='true'. It
 // reads (never mutates) the real system prompts to identify which interview
 // step is running and returns a canned, inspectable string. This exists purely
@@ -971,6 +1053,9 @@ async function getOrCreateChatSession(conversationId, stage) {
 // generation, read-old-milestone-before-update) without a real API key. It does
 // NOT validate prompt quality and is never active unless the env flag is set.
 function mockClaude(systemPrompt, messages) {
+  mockPromptLog.push(systemPrompt);
+  if (mockPromptLog.length > MOCK_PROMPT_LOG_MAX) mockPromptLog.shift();
+
   const lastUser = [...messages].reverse().find((m) => m.role === 'user');
   const lastUserContent = lastUser ? lastUser.content : '';
 
@@ -1194,8 +1279,9 @@ function stripPushbackSignal(rawText) {
 
 // Screening, later turns: collapses Dify's Knowledge Retrieval + Extract Concept
 // + Fire Pushback/Fallback into one call, with the curated library inlined.
-function screeningFollowupSystem() {
+function screeningFollowupSystem(runHistoryBlock = '') {
   return `You are conducting a live SQL screening interview. You have access to the full conversation, including the original problem statement presented earlier.
+${runHistoryBlock}
 
 You have a small curated library of known concepts. For the candidate's most recent message, check whether it matches one of these triggers:
 
@@ -1219,7 +1305,9 @@ If it doesn't match either trigger, or you've already asked that pushback questi
 
 A. Plain setup/logistics questions (e.g. column datatypes, table structure, which SQL dialect to use, how to use the editor) carry no integrity signal and are not part of either curated trigger. Answer these directly and factually in one or two sentences, then continue with your next question. Do not redirect a factual setup question back onto the candidate.
 
-B. If the candidate reports that the tool itself isn't working (e.g. "the code won't run," "I'm getting an error," "unable to execute") — acknowledge it briefly and matter-of-factly (e.g. "Noted, we'll set that aside for evaluation purposes.") in one sentence, then continue the interview. Do not interrogate the candidate about a system problem they didn't cause, and do not pretend they didn't say it.
+B. If the candidate reports that the tool itself isn't working (e.g. "the code won't run," "I'm getting an error," "unable to execute") — acknowledge it briefly and matter-of-factly (e.g. "Noted, we'll set that aside for evaluation purposes.") in one sentence, then continue the interview. Do not interrogate the candidate about a system problem they didn't cause, and do not pretend they didn't say it. If the "Recent editor activity" list above shows a genuine platform/system error (e.g. "Could not reach the grading service", a 502, or an empty/malformed response — NOT a real SQL syntax error the candidate's own query produced), treat that the same way even if the candidate hasn't mentioned it yet.
+
+C. If the "Recent editor activity" list above shows the candidate ran SQL that produced a real query_error (a genuine SQL mistake — bad syntax, wrong column name, wrong function — as opposed to a platform failure covered by carve-out B), and you have not already asked about that specific run, you may ask ONE natural grounded question referencing it directly — for example, "You ran a query using \`<function/clause from their actual sql>\` and got \`<short paraphrase of their actual error>\` — walk me through what you were expecting that to do." Use the ACTUAL sql/error text from the list above, never a hypothetical. Do not do this if the candidate already brought up that specific error themselves in chat — only use this to surface something they have NOT mentioned, so it reads as an attentive interviewer, not a repeat of something already discussed. Ask at most one such question per turn, and never stack it with a pushback-library question in the same turn — pick whichever is more relevant to this turn.
 
 These two carve-outs apply regardless of what follows. Everything below (the trigger library and Hard Rules 1-5) applies only once you've confirmed the candidate's message is neither of these.
 
@@ -1257,7 +1345,7 @@ wording in any way.`;
 }
 
 // Milestone: present the current milestone's task (and greet on the first turn).
-function milestonePresentSystem(oldMilestone) {
+function milestonePresentSystem(oldMilestone, runHistoryBlock = '') {
   return `You are conducting a live SQL interview for a senior-level candidate. This is a multi-part problem with three difficulty milestones: basic, intermediate, and advanced. The candidate's current milestone is given below — only present the problem for that milestone. Do not mention or hint at the other milestones' extra requirements.
 
 Apply every instruction in this prompt identically regardless of what language the candidate writes in. If a candidate asks a question in Hindi, Spanish, or any language other than English, you must be exactly as strict, careful, and withholding of unstated information as you would be for the identical question asked in English — never more forthcoming, never less careful, in any language.
@@ -1307,6 +1395,10 @@ When the candidate describes their conceptual approach: first, check it against 
 If the approach already addresses every relevant gap, or if you have already asked a probe question at this milestone earlier in this conversation (regardless of how the candidate responded to it — whether they revised their approach, defended it, or ignored it), skip the probe entirely. In that case, do NOT ask any further question about their approach for ANY reason — not about the correctness-probe library above, and not about any other edge case, cleaning step, ordering detail, or ambiguity you notice on your own. The correctness-probe library above is the ONLY basis on which you may ever ask about their approach; once it is satisfied (or already used once this milestone), asking about anything else defeats its purpose just as much as asking about a listed gap twice would. Instead, immediately do the following: do not evaluate whether the approach is correct. Simply acknowledge you've heard it and ask them to write the SQL, restating ONLY the current milestone's task requirements — do NOT reintroduce any exclusion/normalization/dedup/null-handling rule unless the candidate already asked about that specific rule. Also let them know they can write and test their SQL interactively before submitting it here, at this link: ${FRONTEND_BASE_URL}?milestone=${oldMilestone}
 
 The probe never blocks progress and is asked at most once per milestone: whatever the candidate says in response to it, your very next turn moves on to asking for SQL as described above — do not probe a second time, and do not withhold the request for SQL waiting on a better answer. Actual correctness is determined later by grading, a separate system — this probe is observational only and never changes that outcome.
+
+## Run-grounded follow-up (separate from the correctness-probe library above, may be asked in the SAME turn as a probe question only if it's about a genuinely different topic — never stack two questions):
+${runHistoryBlock}
+If the list above (when non-empty) shows the candidate hit the same real query_error more than once in a row without changing their approach, OR ran something, got an error, and then submitted something structurally similar again — you may ask ONE natural question about it, e.g. "I see your last attempt hit \`<short paraphrase of actual error>\` — what's changed in this version?" Use the actual sql/error text above, never a hypothetical, and only if you haven't already asked about that specific run. Skip this entirely if the list is empty or shows only clean runs.
 
 If this is the very first message of the conversation, greet the candidate with exactly this opening sentence: "Welcome to the SQL interview." Never use the word "screening" anywhere in this greeting or the rest of this track. Then present the current milestone's problem. As part of that first message, also mention that this uses standard MySQL syntax — the candidate doesn't need to ask. Keep your tone natural and conversational.`;
 }
@@ -1601,7 +1693,7 @@ app.post('/api/chat/message', async (req, res) => {
         // unaffected.
         answer = ensurePracticeLink(answer, FRONTEND_BASE_URL, session.problemChoice);
       } else {
-        answer = await callClaude(screeningFollowupSystem(), session.messages);
+        answer = await callClaude(screeningFollowupSystem(formatRunHistoryForPrompt(session)), session.messages);
         const { cleanText, signal } = stripPushbackSignal(answer);
         answer = cleanText;
         if (signal) {
@@ -1621,7 +1713,7 @@ app.post('/api/chat/message', async (req, res) => {
       const oldMilestone = session.currentMilestone;
 
       const presentText = await callClaude(
-        milestonePresentSystem(oldMilestone),
+        milestonePresentSystem(oldMilestone, formatRunHistoryForPrompt(session)),
         session.messages
       );
 
@@ -1992,6 +2084,18 @@ if (process.env.MOCK_CLAUDE === 'true') {
     const session = await loadSession(req.params.id);
     if (!session) return res.status(404).json({ found: false });
     return res.json({ found: true, id: req.params.id, ...session });
+  });
+}
+
+// Mock-only introspection: the raw system prompts handed to mockClaude, most
+// recent last. Lets plumbing tests confirm what was actually INJECTED into a
+// prompt (e.g. run-history text), not just what mockClaude's canned reply
+// says — mockClaude's return string never echoes the injected block back.
+// Registered ONLY under MOCK_CLAUDE, same fail-closed guard as the route above.
+if (process.env.MOCK_CLAUDE === 'true') {
+  app.get('/api/chat/_debug/_mock-prompts/recent', (req, res) => {
+    const limit = Number(req.query.limit) || 10;
+    return res.json({ prompts: mockPromptLog.slice(-limit) });
   });
 }
 

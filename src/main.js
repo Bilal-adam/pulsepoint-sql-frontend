@@ -531,7 +531,7 @@ async function handleRun() {
     const res = await fetch('/api/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sql: getSql() }),
+      body: JSON.stringify({ sql: getSql(), conversation_id: chatConversationId }),
     });
     const data = await res.json();
 

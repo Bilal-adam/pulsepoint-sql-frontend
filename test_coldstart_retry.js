@@ -13,7 +13,10 @@
  * its own server.js child process, then drives them over HTTP. It does not
  * touch the real execution service and needs no API key.
  *
- * Because it asserts on real elapsed wall-clock, it takes ~65s to run.
+ * Because it asserts on real elapsed wall-clock, it takes ~110s to run
+ * (adds a 429 recovery + 429 exhaustion case, each mirroring the existing
+ * 502/503/504 cases' ~13s / ~40s waits, plus an instant genuine-JSON-429
+ * passthrough case).
  *
  * Usage:  node test_coldstart_retry.js
  */
@@ -269,6 +272,94 @@ async function main() {
       'fail-fast log retains the raw body for diagnosis',
       log.includes('Body: Internal Server Error'),
       'server-side detail present'
+    );
+
+    // -----------------------------------------------------------------------
+    // Test 6: 429 (non-JSON placeholder) on attempts 1-2, valid JSON on
+    // attempt 3 — mirrors Test 1, but for Render's platform-level 429 signal
+    // instead of 502/503/504. Confirmed via live Render logs (Aug 14, 2026)
+    // that a free-tier service asleep/waking can answer with a 429 before its
+    // own app has started logging anything.
+    // Waits incurred: 5s + 8s = 13s.
+    // -----------------------------------------------------------------------
+    console.log('\nTest 6: 429 + HTML on attempts 1-2, JSON on attempt 3 (expect recovery, ~13s)');
+    resetMock(2, { status: 429, body: PLACEHOLDER_HTML, contentType: 'text/html' });
+    const t6 = await runSql();
+    console.log(`  upstream attempts made: ${attempts}`);
+    console.log(`  response: ${JSON.stringify(t6.data)}`);
+    check('made exactly 3 upstream attempts', attempts === 3, `${attempts} attempts`);
+    check('returned the REAL upstream JSON, not an error', t6.data && t6.data.status === 'ok', JSON.stringify(t6.data && t6.data.status));
+    check(
+      'real payload survived the retries intact',
+      t6.data && JSON.stringify(t6.data.columns) === JSON.stringify(REAL_JSON.columns) &&
+        JSON.stringify(t6.data.rows) === JSON.stringify(REAL_JSON.rows),
+      JSON.stringify(t6.data && t6.data.rows)
+    );
+    checkElapsed('elapsed ~13s (5s + 8s waits)', t6.elapsed, 13000, 2500);
+
+    // -----------------------------------------------------------------------
+    // Test 7: 429 (non-JSON placeholder) on every attempt — all 4 retries
+    // exhausted, same as the 502/503/504 exhaustion case (Test 2).
+    // Waits incurred: 5s + 8s + 12s + 15s = 40s.
+    // -----------------------------------------------------------------------
+    console.log('\nTest 7: 429 + HTML on every attempt (expect friendly message, ~40s)');
+    resetMock(Number.MAX_SAFE_INTEGER, { status: 429, body: PLACEHOLDER_HTML, contentType: 'text/html' });
+    const t7 = await runSql();
+    console.log(`  upstream attempts made: ${attempts}`);
+    console.log(`  response: ${JSON.stringify(t7.data)}`);
+    check('made exactly 5 upstream attempts', attempts === 5, `${attempts} attempts`);
+    check(
+      'returned the friendly cold-start message',
+      t7.data && t7.data.error === COLD_START_MESSAGE,
+      JSON.stringify(t7.data && t7.data.error)
+    );
+    check(
+      'response contains NO raw HTML',
+      t7.data && !JSON.stringify(t7.data).toLowerCase().includes('<html') &&
+        !JSON.stringify(t7.data).toLowerCase().includes('doctype'),
+      JSON.stringify(t7.data).slice(0, 120)
+    );
+    checkElapsed('elapsed ~40s (5s + 8s + 12s + 15s waits)', t7.elapsed, 40000, 4000);
+
+    // -----------------------------------------------------------------------
+    // Test 8: a GENUINE, parseable JSON body with status 429 — a real
+    // rate-limit response, not Render's placeholder page. forwardToUpstream()
+    // only consults COLD_START_RETRY_STATUSES in the non-JSON-body branch, so
+    // this must pass straight through on the first attempt, untouched — never
+    // blanket-retried just because the status happens to be 429.
+    // -----------------------------------------------------------------------
+    console.log('\nTest 8: genuine JSON body with status 429 (expect immediate passthrough, no retry)');
+    const JSON_429_BODY = {
+      status: 'query_error',
+      columns: [],
+      rows: [],
+      error: 'Rate limited by upstream — genuine JSON body, not a placeholder.',
+    };
+    resetMock(Number.MAX_SAFE_INTEGER, {
+      status: 429,
+      body: JSON.stringify(JSON_429_BODY),
+      contentType: 'application/json',
+    });
+    const t8 = await runSql();
+    console.log(`  upstream attempts made: ${attempts}`);
+    console.log(`  response: ${JSON.stringify(t8.data)}`);
+    check('made exactly 1 upstream attempt (no retries)', attempts === 1, `${attempts} attempts`);
+    check('no retry delay incurred', t8.elapsed < 1500, `${t8.elapsed}ms`);
+    check('HTTP status 429 forwarded through unchanged', t8.status === 429, `status=${t8.status}`);
+    check(
+      'did NOT return the cold-start message',
+      t8.data && t8.data.error !== COLD_START_MESSAGE,
+      JSON.stringify(t8.data && t8.data.error)
+    );
+    check(
+      'did NOT return the generic upstream-error message',
+      t8.data && t8.data.error !== UPSTREAM_ERROR_MESSAGE,
+      JSON.stringify(t8.data && t8.data.error)
+    );
+    check(
+      'genuine JSON body passed through verbatim',
+      t8.data && t8.data.error === JSON_429_BODY.error,
+      JSON.stringify(t8.data)
     );
   } finally {
     server.kill();

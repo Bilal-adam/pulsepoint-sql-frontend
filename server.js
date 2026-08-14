@@ -182,6 +182,12 @@ const UPSTASH_REDIS_REST_URL = (process.env.UPSTASH_REDIS_REST_URL || '').replac
 const UPSTASH_REDIS_REST_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || '';
 const SESSION_TTL_SECONDS = Number(process.env.SESSION_TTL_SECONDS || 604800);
 
+// Charchit's ask (email, Aug 14, 2026): a 30-minute active-test window once
+// a candidate's session begins, anchored to session.createdAt (already
+// stamped at /api/session/new) — not reset by a page reload, since the
+// anchor is server-side and never re-stamped on GET /api/session/:cid.
+const TEST_SESSION_TTL_MINUTES = Number(process.env.TEST_SESSION_TTL_MINUTES || 30);
+
 function redisConfigured() {
   return Boolean(UPSTASH_REDIS_REST_URL && UPSTASH_REDIS_REST_TOKEN);
 }
@@ -430,6 +436,15 @@ app.post('/api/run', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
     if (typeof conversation_id === 'string' && conversation_id) {
       const session = await loadSession(conversation_id);
       if (session) {
+        const expiredReason = sessionExpiryReason(session);
+        if (expiredReason) {
+          return res.status(200).json({
+            status: 'expired',
+            columns: [],
+            rows: [],
+            error: SESSION_EXPIRED_MESSAGE,
+          });
+        }
         pushRunHistory(session, {
           source: 'run',
           sql,
@@ -621,6 +636,16 @@ app.post('/api/grade', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
     session.resetEvents.push({ timestamp: new Date().toISOString() });
     await saveSession(conversation_id, session);
   }
+
+  // Section 5e: expiry check, before any grading logic runs. A session-less
+  // caller (no conversation_id) has no session to check and is unaffected.
+  if (session) {
+    const expiredReason = sessionExpiryReason(session);
+    if (expiredReason) {
+      return res.status(200).json({ overall: 'expired', error: SESSION_EXPIRED_MESSAGE });
+    }
+  }
+
   const effectiveMilestone = session ? session.currentMilestone : milestone;
 
   // Build the upstream payload. Only include intermediate_sql when provided.
@@ -717,6 +742,14 @@ app.post('/api/grade', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
       if (body.overall === 'pass') {
         if (session.currentMilestone === 'basic') session.currentMilestone = 'intermediate';
         else if (session.currentMilestone === 'intermediate') session.currentMilestone = 'advanced';
+
+        // Section 5e: stamp completion the moment the FINAL milestone is
+        // passed. Milestone-track only — Screening has no natural "done"
+        // state, so it never sets this and only the time-based expiry above
+        // ever applies to it.
+        if (session.stage === 'milestone' && oldMilestone === 'advanced') {
+          session.testCompletedAt = new Date().toISOString();
+        }
       }
 
       // Keep the session's transcript coherent for future prompt context.
@@ -934,6 +967,13 @@ function newSessionObject(stage, candidateName = null, candidateEmail = null) {
     // sets this, by design — only the real /api/session/new entrypoint does).
     deviceInfo: null,
     resetEvents: [],
+    // Set once, Milestone-track only, the moment a candidate passes the final
+    // milestone ('advanced') via /api/grade — see that handler below. Screening
+    // has no natural "done" state (pushback-only, no Submit), so this stays null
+    // for the life of a screening session; only the time-based expiry below
+    // applies there. Never shown to the candidate directly — only drives the
+    // expiry check.
+    testCompletedAt: null,
   };
 }
 
@@ -958,6 +998,23 @@ async function saveSession(id, session) {
   conversations.set(id, session);
   await redisSet(sessionKey(id), session);
 }
+
+// Returns a short reason string ('time' | 'completed') if the session should
+// be treated as expired, or null if it's still active. Time-based expiry is
+// wall-clock from session.createdAt, so a reload (which never re-stamps
+// createdAt) cannot extend it. Sessions with no createdAt (should not
+// happen via the real /api/session/new path, but defensively handled) are
+// never treated as expired by this check.
+function sessionExpiryReason(session) {
+  if (!session || !session.createdAt) return null;
+  if (session.testCompletedAt) return 'completed';
+  const elapsedMs = Date.now() - new Date(session.createdAt).getTime();
+  if (elapsedMs > TEST_SESSION_TTL_MINUTES * 60 * 1000) return 'time';
+  return null;
+}
+
+const SESSION_EXPIRED_MESSAGE =
+  'Your test session has ended. Please contact your recruiter if you need a new link.';
 
 // ---------------------------------------------------------------------------
 // OTP single-use links + admin roster (Section 5a + 5b combined).
@@ -1670,6 +1727,14 @@ app.post('/api/chat/message', async (req, res) => {
     stage
   );
 
+  // Section 5e: expiry check, before any interview turn is processed. A
+  // freshly (re)created session (wasReset) always has a brand-new createdAt
+  // and so is never expired here — this only ever fires for a session that
+  // was already live and has since timed out or completed.
+  if (sessionExpiryReason(session)) {
+    return res.status(200).json({ error: true, message: SESSION_EXPIRED_MESSAGE });
+  }
+
   // An empty/whitespace message is a "start" trigger: substitute the literal
   // "Hello" so the bot greets/presents the task without the candidate typing.
   const rawMessage = typeof body.message === 'string' ? body.message : '';
@@ -2102,6 +2167,29 @@ if (process.env.MOCK_CLAUDE === 'true') {
   app.get('/api/chat/_debug/_mock-prompts/recent', (req, res) => {
     const limit = Number(req.query.limit) || 10;
     return res.json({ prompts: mockPromptLog.slice(-limit) });
+  });
+}
+
+// Mock-only test-support endpoint: lets a test directly overwrite bounded
+// fields (createdAt, testCompletedAt) on an EXISTING session, so a plumbing
+// test can construct "31 minutes into a 30-minute window" or "already
+// completed" scenarios against the real session store, without waiting real
+// wall-clock minutes and without touching the actual expiry logic under
+// test. Whitelisted fields only, shallow merge, never creates a session.
+// Registered ONLY under MOCK_CLAUDE, same fail-closed guard as the routes above.
+if (process.env.MOCK_CLAUDE === 'true') {
+  const PATCHABLE_SESSION_FIELDS = ['createdAt', 'testCompletedAt'];
+  app.post('/api/chat/_debug/:id/patch', async (req, res) => {
+    const session = await loadSession(req.params.id);
+    if (!session) return res.status(404).json({ found: false });
+    const patch = req.body || {};
+    for (const field of PATCHABLE_SESSION_FIELDS) {
+      if (Object.prototype.hasOwnProperty.call(patch, field)) {
+        session[field] = patch[field];
+      }
+    }
+    await saveSession(req.params.id, session);
+    return res.json({ found: true, id: req.params.id, ...session });
   });
 }
 

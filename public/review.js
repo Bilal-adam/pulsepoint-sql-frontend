@@ -94,16 +94,19 @@ function createEmptyState(text) {
 // ---------------------------------------------------------------------------
 // Submissions table.
 // ---------------------------------------------------------------------------
+// `title`, when present, becomes a native browser tooltip on the column
+// header — added after real confusion on a live call about what "Duration"
+// and "Bulk Pattern" actually mean (nobody present could answer confidently).
 const SUBMISSION_COLUMNS = [
-  'Timestamp',
-  'Source',
-  'Milestone / Problem',
-  'Overall',
-  'Num Runs',
-  'Growth Ratio',
-  'Time to First Run (s)',
-  'Duration (s)',
-  'Bulk Pattern',
+  { label: 'Timestamp' },
+  { label: 'Source' },
+  { label: 'Milestone / Problem' },
+  { label: 'Overall' },
+  { label: 'Num Runs' },
+  { label: 'Growth Ratio', title: 'First run\'s SQL length divided by the final submitted SQL length.' },
+  { label: 'Time to First Run (s)', title: 'Seconds from page load to the candidate\'s first Run click.' },
+  { label: 'Duration (s)', title: 'How long the grading call itself took to execute — not candidate time.' },
+  { label: 'Bulk Pattern', title: 'Flags a submission made after only one run, with that run already matching the final answer (no iteration).' },
 ];
 
 function renderSubmissions(submissions) {
@@ -121,9 +124,10 @@ function renderSubmissions(submissions) {
   const table = document.createElement('table');
   const thead = document.createElement('thead');
   const headRow = document.createElement('tr');
-  SUBMISSION_COLUMNS.forEach((label) => {
+  SUBMISSION_COLUMNS.forEach((col) => {
     const th = document.createElement('th');
-    th.textContent = label;
+    th.textContent = col.label;
+    if (col.title) th.title = col.title;
     headRow.appendChild(th);
   });
   thead.appendChild(headRow);
@@ -501,15 +505,18 @@ function renderSuccessMetrics(data) {
 // ---------------------------------------------------------------------------
 // Behavioral totals (paste_summary + focus_summary).
 // ---------------------------------------------------------------------------
-function renderBehavioralTotals(pasteSummary, focusSummary) {
+function renderBehavioralTotals(pasteSummary, focusSummary, unfocusedEditSummary) {
   const container = $('behavioral-content');
   clearChildren(container);
 
   const paste = pasteSummary || {};
   const focus = focusSummary || {};
+  const unfocused = unfocusedEditSummary || {};
 
-  container.appendChild(createStatBlock('Paste Events', fmt(paste.total_paste_events)));
-  container.appendChild(createStatBlock('Pasted Chars', fmt(paste.total_pasted_chars)));
+  // Paste is now blocked before insertion (see src/main.js) — these counts
+  // are blocked ATTEMPTS, not permitted pastes.
+  container.appendChild(createStatBlock('Paste Attempts (Blocked)', fmt(paste.total_paste_events)));
+  container.appendChild(createStatBlock('Pasted Chars (Blocked)', fmt(paste.total_pasted_chars)));
   container.appendChild(createStatBlock('Typed Chars', fmt(paste.total_typed_chars)));
   container.appendChild(createStatBlock('Blur Events', fmt(focus.total_blur_events)));
   container.appendChild(
@@ -517,6 +524,13 @@ function renderBehavioralTotals(pasteSummary, focusSummary) {
       'Blur Time',
       formatDuration(focus.total_blur_ms),
       typeof focus.total_blur_ms === 'number' ? `${focus.total_blur_ms.toLocaleString()} ms` : undefined
+    )
+  );
+  container.appendChild(
+    createStatBlock(
+      'Unfocused Edits',
+      fmt(unfocused.total_unfocused_edits),
+      'best-effort — may include false positives'
     )
   );
 }
@@ -758,7 +772,7 @@ async function main() {
   renderSubmissions(data.submissions);
   renderVersionHistory(data.run_history);
   renderChatTranscript(data.messages);
-  renderBehavioralTotals(data.paste_summary, data.focus_summary);
+  renderBehavioralTotals(data.paste_summary, data.focus_summary, data.unfocused_edit_summary);
   renderHints(data.hints, data.run_history);
   renderSuccessMetrics(data);
   renderPushbackSummary(data.screening_pushback_summary);

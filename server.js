@@ -2337,6 +2337,11 @@ app.get('/api/session/:cid', async (req, res) => {
     behavioralSignals: session.behavioralSignals ?? [],
     failToneIndex: session.failToneIndex ?? 0,
     messages: session.messages ?? [],
+    // So a page reload can restore the candidate's own Run history panel,
+    // the same way the chat transcript already survives a reload — it used
+    // to be sourced purely from client-side state (runLog), which reset on
+    // every reload. Same array the reviewer's integrity-summary sees.
+    runHistory: session.runHistory ?? [],
     editorSql: session.editorSql ?? null,
     candidateName: session.candidateName ?? null,
     candidateEmail: session.candidateEmail ?? null,

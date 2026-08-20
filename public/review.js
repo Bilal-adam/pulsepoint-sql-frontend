@@ -102,6 +102,7 @@ const SUBMISSION_COLUMNS = [
   'Num Runs',
   'Growth Ratio',
   'Time to First Run (s)',
+  'Duration (s)',
   'Bulk Pattern',
 ];
 
@@ -140,6 +141,7 @@ function renderSubmissions(submissions) {
       fmt(row.num_runs),
       fmt(row.growth_ratio, 3),
       fmt(row.time_to_first_run_seconds, 2),
+      fmt(row.duration_seconds, 2),
     ];
     cells.forEach((val) => {
       const td = document.createElement('td');

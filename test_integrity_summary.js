@@ -289,7 +289,7 @@ async function main() {
   const expectedKeys = [
     'conversation_id', 'stage', 'current_milestone', 'created_at',
     'candidate_name', 'candidate_email', 'device_info', 'submissions',
-    'paste_summary', 'focus_summary', 'total_submissions',
+    'paste_summary', 'focus_summary', 'unfocused_edit_summary', 'total_submissions',
     'submissions_with_bulk_pattern', 'screening_pushback_summary',
     'run_history', 'messages', 'hints',
   ].sort();

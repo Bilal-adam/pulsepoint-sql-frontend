@@ -92,17 +92,23 @@ function recordRun() {
 // ---------------------------------------------------------------------------
 // Behavioral integrity signals (advisory only — NEVER affects grading).
 //
-// Two client-side signals captured per session for later human review:
-//   * clipboard paste events into the editor, and
-//   * tab/window focus loss (blur -> focus cycles).
+// Client-side signals captured per session for later human review:
+//   * blocked clipboard paste attempts into the editor or chat input,
+//   * tab/window focus loss (blur -> focus cycles), and
+//   * editor content changing while the editor did NOT have focus — a
+//     best-effort signal for programmatic/extension-driven text injection
+//     (e.g. a tool dispatching input events without ever focusing the
+//     editor first). Not a reliable detector on its own; a sophisticated
+//     tool can fake focus too. Advisory only, like everything else here.
 // Buffers are in-memory only and reset on page load (single-sitting interview,
 // no persistence across reloads). Sent to the BFF batched on each /api/grade
 // call, plus a best-effort sendBeacon on tab-hide so nothing is lost if the tab
 // is closed mid-session. Kept entirely separate from grading/pass-fail logic.
 // ---------------------------------------------------------------------------
-const behavioral = { pasteEvents: [], focusEvents: [] };
-// Total characters inserted into the doc (typed + pasted), accumulated via the
-// editor's updateListener; typed-only is derived as inserted minus pasted.
+const behavioral = { pasteEvents: [], focusEvents: [], unfocusedEdits: [] };
+// Total characters inserted into the doc via genuine typing, accumulated via
+// the editor's updateListener. Paste is blocked before insertion (see the
+// editor's paste handler below), so this never includes pasted content.
 let totalInsertedChars = 0;
 // Timestamp (ms) of the current unresolved blur, or null when focused.
 let blurStartMs = null;
@@ -117,15 +123,38 @@ function buildBehavioralSignals() {
     (sum, e) => sum + e.durationMs,
     0
   );
+  const totalUnfocusedEditChars = behavioral.unfocusedEdits.reduce(
+    (sum, e) => sum + e.insertedChars,
+    0
+  );
   return {
     pasteEvents: behavioral.pasteEvents.slice(),
     focusEvents: behavioral.focusEvents.slice(),
+    unfocusedEdits: behavioral.unfocusedEdits.slice(),
     totalPastedChars,
-    // Typed characters = everything inserted that wasn't pasted (never negative).
-    totalTypedChars: Math.max(0, totalInsertedChars - totalPastedChars),
+    // Typed characters = everything inserted while the editor had focus.
+    // Paste is already excluded (blocked before insertion); unfocused-edit
+    // chars are excluded too, since they aren't genuine focused typing.
+    totalTypedChars: Math.max(0, totalInsertedChars - totalUnfocusedEditChars),
     blurCount: behavioral.focusEvents.length,
     totalBlurMs,
+    totalUnfocusedEdits: behavioral.unfocusedEdits.length,
+    totalUnfocusedEditChars,
   };
+}
+
+// Shown when a paste attempt is blocked, so a candidate sees an explanation
+// instead of pasting silently doing nothing (which would just read as a
+// broken page). Reuses each pane's existing message surface rather than
+// introducing new UI chrome: the Output pane's info-message for the editor,
+// a 'notice' chat bubble (same style as SESSION_RESET_NOTICE) for chat.
+const PASTE_BLOCKED_MESSAGE = 'Pasting is disabled during this assessment.';
+function notifyPasteBlocked(target) {
+  if (target === 'chat') {
+    appendChatMessage(PASTE_BLOCKED_MESSAGE, 'notice');
+  } else {
+    renderMessage(PASTE_BLOCKED_MESSAGE, 'info');
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -137,30 +166,45 @@ const editor = new EditorView({
     extensions: [
       basicSetup,
       sql(),
-      // Count all inserted characters (typed + pasted) for the typed/pasted split.
+      // Count inserted characters (typed only — paste is blocked below before
+      // it ever reaches here) and flag any change that happened while the
+      // editor did not have focus (see behavioral.unfocusedEdits doc above).
       EditorView.updateListener.of((update) => {
         if (!update.docChanged) return;
+        let insertedLen = 0;
         update.changes.iterChanges((_fromA, _toA, _fromB, _toB, inserted) => {
-          totalInsertedChars += inserted.length;
+          insertedLen += inserted.length;
         });
+        totalInsertedChars += insertedLen;
+        if (!update.view.hasFocus && insertedLen > 0) {
+          behavioral.unfocusedEdits.push({
+            timestamp: new Date().toISOString(),
+            insertedChars: insertedLen,
+          });
+        }
         scheduleEditorSave();
       }),
-      // Capture clipboard pastes. Returns false so CodeMirror still applies the
-      // paste normally; we only observe it. resultingEditorCharCount is read on
-      // the next tick, after CodeMirror has applied the inserted text.
+      // Block clipboard pastes into the editor (Section: disable LLM/AI
+      // assistance during tests — pasting AI-generated SQL is the most
+      // common vector). The attempt is still fully logged: pastedCharCount
+      // is read from the clipboard before preventDefault, so a blocked
+      // attempt is, if anything, a STRONGER integrity signal than a
+      // permitted one used to be.
       EditorView.domEventHandlers({
         paste(event) {
           const text =
             (event.clipboardData && event.clipboardData.getData('text')) || '';
           const pastedCharCount = text.length;
-          setTimeout(() => {
-            behavioral.pasteEvents.push({
-              timestamp: new Date().toISOString(),
-              pastedCharCount,
-              resultingEditorCharCount: getSql().length,
-            });
-          }, 0);
-          return false;
+          behavioral.pasteEvents.push({
+            timestamp: new Date().toISOString(),
+            pastedCharCount,
+            resultingEditorCharCount: getSql().length,
+            blocked: true,
+            target: 'editor',
+          });
+          if (pastedCharCount > 0) notifyPasteBlocked('editor');
+          event.preventDefault();
+          return true; // handled — do not let CodeMirror insert the text
         },
       }),
     ],
@@ -1182,6 +1226,25 @@ function showIdentityModal() {
 const chatHistoryEl = document.getElementById('chat-history');
 const chatInputEl = document.getElementById('chat-input');
 const chatSendBtn = document.getElementById('chat-send-btn');
+
+// Block clipboard pastes into the chat input too — same rationale as the
+// editor's paste handler above, and closes a real pre-existing gap: paste
+// into chat was never even captured before this, let alone blocked.
+if (chatInputEl) {
+  chatInputEl.addEventListener('paste', (event) => {
+    const text = (event.clipboardData && event.clipboardData.getData('text')) || '';
+    const pastedCharCount = text.length;
+    behavioral.pasteEvents.push({
+      timestamp: new Date().toISOString(),
+      pastedCharCount,
+      resultingEditorCharCount: null, // not applicable outside the SQL editor
+      blocked: true,
+      target: 'chat',
+    });
+    if (pastedCharCount > 0) notifyPasteBlocked('chat');
+    event.preventDefault();
+  });
+}
 
 // role: 'bot' | 'user' | 'system'. Appends a bubble and keeps the view pinned
 // to the newest message. Returns the element so callers can remove it (loading).

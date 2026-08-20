@@ -2078,6 +2078,9 @@ app.get('/api/session/:conversation_id/integrity-summary', async (req, res) => {
       bulk_pattern: r.bulk_pattern,
     })),
     paste_summary: {
+      // Paste is now blocked before insertion (see src/main.js) — these are
+      // blocked ATTEMPTS, not permitted pastes; a non-zero count is a
+      // stronger integrity signal than it used to be.
       total_paste_events: totalPasteEvents,
       total_pasted_chars: sum(behavioralSignals, 'totalPastedChars'),
       total_typed_chars: sum(behavioralSignals, 'totalTypedChars'),
@@ -2085,6 +2088,15 @@ app.get('/api/session/:conversation_id/integrity-summary', async (req, res) => {
     focus_summary: {
       total_blur_events: sum(behavioralSignals, 'blurCount'),
       total_blur_ms: sum(behavioralSignals, 'totalBlurMs'),
+    },
+    // Best-effort signal: editor content changed without the editor having
+    // focus at the time — may catch naive programmatic/extension-driven text
+    // injection. Not a reliable detector (a sophisticated tool can fake
+    // focus too) — surfaced to reviewers labeled as such, never used for
+    // grading.
+    unfocused_edit_summary: {
+      total_unfocused_edits: sum(behavioralSignals, 'totalUnfocusedEdits'),
+      total_unfocused_edit_chars: sum(behavioralSignals, 'totalUnfocusedEditChars'),
     },
     total_submissions: runSignals.length,
     submissions_with_bulk_pattern: runSignals.filter((r) => r.bulk_pattern).length,

@@ -671,7 +671,13 @@ app.post('/api/grade', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
   const behavior = computeBehaviorSignal(run_log, page_load_timestamp, sql);
 
   try {
+    const gradeStartMs = Date.now();
     const { status, body } = await forwardToUpstream('/grade', payload);
+    // Execution duration for THIS submission (upstream grading call wall-clock
+    // time) — distinct from time_to_first_run_seconds, which measures candidate
+    // pacing from page load. Reviewer-facing only (Submissions table's
+    // "Duration (s)" column); never affects grading.
+    const gradeDurationSeconds = (Date.now() - gradeStartMs) / 1000;
 
     // Log the FULL upstream response server-side for debugging — this contains
     // the diff detail / expected values that must stay server-side only.
@@ -734,6 +740,7 @@ app.post('/api/grade', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
         final_length: behavior.final_length,
         growth_ratio: behavior.growth_ratio,
         time_to_first_run_seconds: behavior.time_to_first_run_seconds,
+        duration_seconds: gradeDurationSeconds,
         bulk_pattern: behavior.bulk_pattern,
       });
 
@@ -2065,6 +2072,9 @@ app.get('/api/session/:conversation_id/integrity-summary', async (req, res) => {
       num_runs: r.num_runs,
       growth_ratio: r.growth_ratio,
       time_to_first_run_seconds: r.time_to_first_run_seconds,
+      // Grade-call execution duration — null for screening's behavior-log
+      // entries, which never make a synchronous grading call.
+      duration_seconds: r.duration_seconds ?? null,
       bulk_pattern: r.bulk_pattern,
     })),
     paste_summary: {

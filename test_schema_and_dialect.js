@@ -68,8 +68,14 @@ const EXPECTED_TYPES = {
   D: 'Column types: signup_id = INTEGER, email = VARCHAR, signup_date = DATE',
 };
 
+// Corrected per the integrity-review feedback pass: the real execution
+// engine is DuckDB (confirmed against pulsepoint-sql-execution-service in
+// test_correctness_probe_liveprobe.js / test_milestone_problem_differs_liveprobe.js),
+// not "standard MySQL syntax" as this prompt used to claim — a candidate
+// writing correct, idiomatic MySQL could hit a dialect-specific engine error
+// with no way to know it wasn't their mistake.
 const DIALECT_NOTE =
-  "Also mention, as part of your first message, that any standard SQL dialect works (PostgreSQL, MySQL, SQL Server, etc.) — the candidate doesn't need to ask.";
+  "Also mention, as part of your first message, that this environment runs DuckDB-flavored SQL (close to standard SQL) — if anything behaves unexpectedly, that's a platform quirk, not a mistake on their end, so they should flag it rather than assume they're wrong.";
 
 const STEP_8 =
   '8. If asked about column datatypes, answer using the exact types given in the problem bank below — do not guess or restate from memory.';
@@ -120,7 +126,7 @@ function main() {
   // -------------------------------------------------------------------------
   console.log('\nTest 5: SQL dialect note stated upfront');
   check('dialect note present', promptA.includes(DIALECT_NOTE), DIALECT_NOTE.slice(0, 60) + '…');
-  check('dialect note names PostgreSQL, MySQL and SQL Server', /PostgreSQL, MySQL, SQL Server/.test(promptA));
+  check('dialect note names the real engine (DuckDB), not MySQL', promptA.includes('DuckDB') && !promptA.includes('MySQL'));
   check(
     'dialect note is in the closing Important paragraph',
     promptA.indexOf('## Important:') < promptA.indexOf(DIALECT_NOTE)

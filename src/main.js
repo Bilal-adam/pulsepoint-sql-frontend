@@ -71,12 +71,22 @@ let runSequence = 0;
 function recordRun() {
   runSequence += 1;
   const currentSql = getSql();
-  runLog.push({
+  // duration_ms/status/detail are UI-only fields filled in by handleRun()
+  // once the /api/run response comes back (see renderRunHistory()) — the
+  // server's run_log consumer (computeBehaviorSignal) only ever reads
+  // timestamp/sql_length, so their presence here doesn't change anything
+  // sent to or used by the backend.
+  const entry = {
     timestamp: new Date().toISOString(),
     sequence_number: runSequence,
     sql_length: currentSql.length,
     sql_text: currentSql,
-  });
+    duration_ms: null,
+    status: null,
+    detail: null,
+  };
+  runLog.push(entry);
+  return entry;
 }
 
 // ---------------------------------------------------------------------------
@@ -182,8 +192,20 @@ window.__pulsepointEditor = editor;
 // A blur starts a timer; the next focus/visible closes it into one focusEvent.
 // Guards ensure the visibilitychange and window blur/focus paths never
 // double-count a single blur cycle.
+//
+// The beacon flush used to fire only from the visibilitychange branch below.
+// A plain window.blur (e.g. devtools/another app taking focus without the
+// document ever becoming "hidden," which doesn't fire visibilitychange on
+// every platform) still started the blur timer here, but never triggered a
+// send — so that blur's signal could be lost entirely if the tab was closed
+// before a later visibilitychange happened to fire. Sending the beacon here,
+// on every genuine blur start (guarded by the same blurStartMs dedupe so a
+// visibilitychange+blur pair firing together doesn't double-send), closes
+// that gap.
 function onBlurStart() {
-  if (blurStartMs === null) blurStartMs = Date.now();
+  if (blurStartMs !== null) return;
+  blurStartMs = Date.now();
+  sendBehaviorBeacon();
 }
 function onFocusResume() {
   if (blurStartMs === null) return;
@@ -216,8 +238,9 @@ function sendBehaviorBeacon() {
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
+    // onBlurStart() now sends the beacon itself (guarded by blurStartMs), so
+    // this path and the window.blur fallback below can never double-send.
     onBlurStart();
-    sendBehaviorBeacon();
   } else if (document.visibilityState === 'visible') {
     onFocusResume();
   }
@@ -325,18 +348,20 @@ function renderMessage(text, kind) {
   outputEl.appendChild(div);
 }
 
+// Deliberately verdict-neutral: whether a candidate passed or failed is a
+// hiring decision for the reviewer to make, not something shown here. This
+// used to render the literal word "PASS"/"FAIL" (plus "PASS (with warning)");
+// now every one of those statuses gets the same acknowledgment text, so
+// nothing about the outcome is visible in the UI. `overall` is still passed
+// in and kept in the className (banner-pass/banner-fail/etc.) purely so any
+// existing CSS/test hooks keyed off that class keep working — it is never
+// rendered as text.
 function renderBanner(overall) {
   clearOutput();
   const banner = document.createElement('div');
   const status = String(overall || '').toLowerCase();
   banner.className = `banner banner-${status || 'unknown'}`;
-
-  const labels = {
-    pass: 'PASS',
-    fail: 'FAIL',
-    pass_with_warning: 'PASS (with warning)',
-  };
-  banner.textContent = labels[status] || `Result: ${overall}`;
+  banner.textContent = 'Your response has been recorded.';
   outputEl.appendChild(banner);
 }
 
@@ -377,7 +402,10 @@ function buildTableElement(cols, data) {
   return wrap;
 }
 
-function renderTable(columns, rows) {
+// `runMeta`, when provided, is { runNumber, durationMs } — execution
+// metadata shown alongside the row count so a candidate/reviewer has context
+// on every run, not just the results themselves.
+function renderTable(columns, rows, runMeta) {
   clearOutput();
 
   const cols = Array.isArray(columns) ? columns : [];
@@ -390,10 +418,58 @@ function renderTable(columns, rows) {
 
   const meta = document.createElement('div');
   meta.className = 'result-meta';
-  meta.textContent = `${data.length} row${data.length === 1 ? '' : 's'}`;
+  let metaText = `${data.length} row${data.length === 1 ? '' : 's'}`;
+  if (runMeta) {
+    if (typeof runMeta.runNumber === 'number') metaText += ` — run ${runMeta.runNumber}`;
+    if (typeof runMeta.durationMs === 'number') {
+      metaText += ` — ${(runMeta.durationMs / 1000).toFixed(2)}s`;
+    }
+  }
+  meta.textContent = metaText;
 
   outputEl.appendChild(meta);
   outputEl.appendChild(buildTableElement(cols, data));
+}
+
+// ---------------------------------------------------------------------------
+// Run history panel (below Output) — every Run attempt since the last
+// Submit, so a candidate can see what they already tried without re-running
+// it. Sourced entirely from the client's own `runLog` (already tracked for
+// grading-context purposes, just never rendered) — no backend change.
+// Resets when runLog resets, i.e. after every Submit, same as the existing
+// per-attempt behavioral sample.
+// ---------------------------------------------------------------------------
+const runHistoryListEl = document.getElementById('run-history-list');
+
+function renderRunHistory() {
+  if (!runHistoryListEl) return;
+  while (runHistoryListEl.firstChild) runHistoryListEl.removeChild(runHistoryListEl.firstChild);
+
+  runLog.forEach((entry) => {
+    const item = document.createElement('div');
+    item.className = 'run-entry';
+
+    const metaLine = document.createElement('div');
+    metaLine.className = 'run-entry-meta';
+    const timeLabel = new Date(entry.timestamp).toTimeString().slice(0, 8);
+    const durationLabel =
+      typeof entry.duration_ms === 'number' ? `${(entry.duration_ms / 1000).toFixed(2)}s` : '…';
+    const left = document.createElement('span');
+    left.textContent = `Run ${entry.sequence_number} — ${timeLabel} — ${durationLabel}`;
+    const status = document.createElement('span');
+    status.className = `run-entry-status ${entry.status === 'ok' ? 'ok' : 'error'}`;
+    status.textContent = entry.status === null ? 'running…' : entry.detail || entry.status;
+    metaLine.appendChild(left);
+    metaLine.appendChild(status);
+
+    const sqlLine = document.createElement('div');
+    sqlLine.className = 'run-entry-sql';
+    sqlLine.textContent = entry.sql_text;
+
+    item.appendChild(metaLine);
+    item.appendChild(sqlLine);
+    runHistoryListEl.appendChild(item);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -520,7 +596,8 @@ function logScreeningBehavior() {
 }
 
 async function handleRun() {
-  recordRun();
+  const entry = recordRun();
+  const startMs = Date.now();
   // Fire-and-forget screening telemetry (no-op in Track B). recordRun() has
   // already pushed this click, so the sent run_log includes the current Run.
   logScreeningBehavior();
@@ -534,34 +611,88 @@ async function handleRun() {
       body: JSON.stringify({ sql: getSql(), conversation_id: chatConversationId }),
     });
     const data = await res.json();
+    entry.duration_ms = Date.now() - startMs;
 
     if (data.status === 'ok') {
-      renderTable(data.columns, data.rows);
+      const rowCount = Array.isArray(data.rows) ? data.rows.length : 0;
+      entry.status = 'ok';
+      entry.detail = `${rowCount} row${rowCount === 1 ? '' : 's'} returned`;
+      renderTable(data.columns, data.rows, {
+        runNumber: entry.sequence_number,
+        durationMs: entry.duration_ms,
+      });
     } else if (data.status === 'blocked') {
+      entry.status = 'error';
+      entry.detail = BLOCKED_MESSAGE;
       renderMessage(BLOCKED_MESSAGE, 'error');
     } else if (data.status === 'expired') {
       // A session timeout/completion, not a SQL problem — don't lump it under
       // the "Query didn't run —" prefix below, which implies the query itself
       // was at fault.
+      entry.status = 'error';
+      entry.detail = data.error || 'Your test session has ended.';
       renderMessage(data.error || 'Your test session has ended.', 'error');
     } else {
       // query_error (or any other unexpected non-ok status) -> show the real message.
+      entry.status = 'error';
+      entry.detail = data.error || 'Unknown error.';
       renderMessage(
         "Query didn't run — " + (data.error || 'Unknown error.'),
         'error'
       );
     }
   } catch (err) {
+    entry.duration_ms = Date.now() - startMs;
+    entry.status = 'error';
+    entry.detail = 'Could not reach the server.';
     renderMessage('Query did not run: could not reach the server.', 'error');
   } finally {
     setBusy(false);
+    renderRunHistory();
   }
 }
 
-// Submit only ever fires on an explicit click of the Submit button.
+// Shows the submit confirmation modal and resolves true/false depending on
+// which button the candidate clicks. Reusable across repeated Submit clicks
+// (e.g. across milestones) — both listeners are removed after either fires,
+// so no stale handler accumulates from a prior open.
+function showSubmitConfirm() {
+  return new Promise((resolve) => {
+    const backdrop = document.getElementById('confirm-modal-backdrop');
+    const cancelBtn = document.getElementById('confirm-cancel-btn');
+    const yesBtn = document.getElementById('confirm-submit-btn');
+
+    if (!backdrop || !cancelBtn || !yesBtn) {
+      // Markup missing for some reason — never silently block submission.
+      resolve(true);
+      return;
+    }
+
+    function cleanup(result) {
+      backdrop.classList.remove('visible');
+      cancelBtn.removeEventListener('click', onCancel);
+      yesBtn.removeEventListener('click', onYes);
+      resolve(result);
+    }
+    function onCancel() {
+      cleanup(false);
+    }
+    function onYes() {
+      cleanup(true);
+    }
+
+    backdrop.classList.add('visible');
+    cancelBtn.addEventListener('click', onCancel);
+    yesBtn.addEventListener('click', onYes);
+  });
+}
+
+// Submit only ever fires on an explicit click of the Submit button. A
+// confirmation step sits between the click and the actual grading request, so
+// one mis-click can no longer end an attempt without warning.
 async function handleSubmit() {
-  // Minimum-length guard: block submission client-side (no request fires) if
-  // the query is too short. Run is unaffected by this check.
+  // Minimum-length guard: block submission client-side (no request fires, no
+  // confirmation shown) if the query is too short. Run is unaffected.
   if (getSql().trim().length < MIN_SQL_LENGTH) {
     renderMessage(
       'Your query is too short to submit — please write a complete query.',
@@ -569,6 +700,9 @@ async function handleSubmit() {
     );
     return;
   }
+
+  const confirmed = await showSubmitConfirm();
+  if (!confirmed) return;
 
   setBusy(true);
   renderMessage('Submitting…', 'info');
@@ -619,6 +753,7 @@ async function handleSubmit() {
     if (typeof data.milestone === 'string' && data.milestone) {
       const milestoneEl = document.getElementById('milestone-select');
       if (milestoneEl) milestoneEl.value = data.milestone;
+      updateProgressQuestion(data.milestone);
     }
   } catch (err) {
     renderMessage('Submission error: could not reach the server.', 'error');
@@ -631,6 +766,7 @@ async function handleSubmit() {
     runLog.length = 0;
     runSequence = 0;
     pageLoadTimestamp = new Date().toISOString();
+    renderRunHistory();
   }
 }
 
@@ -778,6 +914,15 @@ async function bootstrapSession() {
         `/api/session/${encodeURIComponent(chatConversationId)}`
       );
       const data = await res.json();
+      // Hard lock: a finished session (submitted or expired) returns only
+      // { exists: true, ended: true, reason } — no stage, no transcript, no
+      // editor content. Check this BEFORE the stage-match check below, since
+      // an ended response has no `stage` field and would otherwise fail that
+      // check and fall through into minting a brand-new session for a cid
+      // that's actually done.
+      if (data && data.exists && data.ended) {
+        return { ended: true, reason: data.reason || null };
+      }
       // Only rehydrate a session that actually matches this page's stage. A
       // cid carried over from a track switch (e.g. the "Switch to Screening
       // track" nav link) still resolves to a real, existing session — just
@@ -804,6 +949,22 @@ async function bootstrapSession() {
     // Any other failure: leave chatConversationId as-is; the chat handler
     // still mints one on its first turn, so the interview degrades to
     // pre-persistence behavior.
+    return null;
+  }
+
+  if (!chatConversationId) return null;
+
+  // POST /api/session/new intentionally returns only { conversation_id, stage }
+  // (an established, test-locked contract) — it doesn't carry createdAt or the
+  // TTL config the progress-indicator timer needs. One follow-up GET gives a
+  // fresh session the exact same shape a rehydrated one already gets above,
+  // so the timer/progress setup below can treat both cases identically.
+  try {
+    const res = await fetch(`/api/session/${encodeURIComponent(chatConversationId)}`);
+    const data = await res.json();
+    if (data && data.exists && !data.ended) return data;
+  } catch (_e) {
+    // Fall through — the timer just won't have a createdAt to work from.
   }
   return null;
 }
@@ -878,6 +1039,72 @@ function rehydrateEditor(restored) {
   setSql(saved);
 }
 
+// ---------------------------------------------------------------------------
+// Progress/timer indicator (topbar) — a visible countdown + (Milestone only)
+// "Question X of 3" so a candidate can pace themselves instead of guessing
+// how much time/how many stages are left. Absent from the app entirely
+// before this; both pieces are computed client-side from server-provided
+// anchors (createdAt, testSessionTtlMinutes) so a TTL config change on the
+// server doesn't require a matching frontend change.
+// ---------------------------------------------------------------------------
+const PROGRESS_WARN_THRESHOLD_MS = 5 * 60 * 1000; // last 5 minutes
+let progressTimerInterval = null;
+
+function formatCountdown(remainingMs) {
+  const totalSeconds = Math.max(0, Math.floor(remainingMs / 1000));
+  const m = Math.floor(totalSeconds / 60);
+  const s = totalSeconds % 60;
+  return `${m}:${String(s).padStart(2, '0')} remaining`;
+}
+
+// Called on initial load and again after every Submit that advances the
+// milestone, so "Question X of 3" always reflects the session's real
+// position. No-op in Screening (no fixed question count for one open-ended
+// problem) or if the milestone value isn't recognized.
+function updateProgressQuestion(milestone) {
+  if (IS_SCREENING) return;
+  const idx = VALID_MILESTONES.indexOf(milestone);
+  if (idx === -1) return;
+  const labelEl = document.getElementById('progress-question-label');
+  const valueEl = document.getElementById('progress-question-value');
+  if (labelEl) labelEl.style.display = '';
+  if (valueEl) {
+    valueEl.style.display = '';
+    valueEl.textContent = `${idx + 1} of ${VALID_MILESTONES.length}`;
+  }
+}
+
+// Starts the countdown from a session's createdAt + TTL. Safe to call once
+// per page load; does nothing if the anchors aren't present (e.g. bootstrap
+// failed) rather than showing a misleading timer.
+function startProgressIndicator(restored) {
+  if (!restored || typeof restored.createdAt !== 'string') return;
+  const ttlMinutes =
+    typeof restored.testSessionTtlMinutes === 'number' ? restored.testSessionTtlMinutes : 30;
+  const expiresAtMs = new Date(restored.createdAt).getTime() + ttlMinutes * 60 * 1000;
+  if (!Number.isFinite(expiresAtMs)) return;
+
+  const indicatorEl = document.getElementById('progress-indicator');
+  const timerEl = document.getElementById('progress-timer');
+  if (!indicatorEl || !timerEl) return;
+  indicatorEl.style.display = '';
+
+  if (!IS_SCREENING) updateProgressQuestion(restored.currentMilestone);
+
+  function tick() {
+    const remainingMs = expiresAtMs - Date.now();
+    timerEl.textContent = formatCountdown(remainingMs);
+    timerEl.classList.toggle('progress-timer-warn', remainingMs <= PROGRESS_WARN_THRESHOLD_MS);
+    if (remainingMs <= 0 && progressTimerInterval) {
+      clearInterval(progressTimerInterval);
+      progressTimerInterval = null;
+    }
+  }
+  tick();
+  if (progressTimerInterval) clearInterval(progressTimerInterval);
+  progressTimerInterval = setInterval(tick, 1000);
+}
+
 // Shows the identity-capture modal and resolves once the candidate clicks
 // Continue (with or without filling either field). Never shown when a
 // ?cid= is already present (see the gating logic below) — a rehydrated
@@ -942,6 +1169,7 @@ function appendChatLoading() {
 function setChatBusy(busy) {
   chatInputEl.disabled = busy;
   chatSendBtn.disabled = busy;
+  if (hintBtn) hintBtn.disabled = busy;
   // Auto-focusing the chat input is only a convenience on desktop's
   // side-by-side layout. Below the 769px breakpoint (matching styles.css's
   // stacked mobile layout, where the page itself scrolls), focusing this
@@ -953,7 +1181,10 @@ function setChatBusy(busy) {
 
 // Post one chat turn. `optimistic` controls whether the candidate's own message
 // is rendered first (true for user sends; false for the silent opening trigger).
-async function sendChatMessage(message, optimistic) {
+// `opts.wantsHint` routes this turn through the server's hint branch instead
+// of the normal conversational flow (see handleHintRequest() below).
+async function sendChatMessage(message, optimistic, opts) {
+  const wantsHint = Boolean(opts && opts.wantsHint);
   if (optimistic) appendChatMessage(message, 'user');
   setChatBusy(true);
   const loading = appendChatLoading();
@@ -970,6 +1201,7 @@ async function sendChatMessage(message, optimistic) {
         // Screening mode forwards the page's chosen problem letter so the bot
         // presents the same problem the editor/preview shows; null otherwise.
         problem: CHAT_STAGE === 'screening' ? PROBLEM_LETTER : null,
+        ...(wantsHint ? { wantsHint: true } : {}),
       }),
     });
     const data = await res.json();
@@ -1009,6 +1241,12 @@ function handleChatSend() {
   sendChatMessage(text, true);
 }
 
+const hintBtn = document.getElementById('hint-btn');
+
+function handleHintRequest() {
+  sendChatMessage('Requesting a hint…', true, { wantsHint: true });
+}
+
 // Only wire the chat if its DOM is present (defensive; it always is).
 if (chatHistoryEl && chatInputEl && chatSendBtn) {
   chatSendBtn.addEventListener('click', handleChatSend);
@@ -1019,6 +1257,33 @@ if (chatHistoryEl && chatInputEl && chatSendBtn) {
     }
   });
 
+  // Hints are Milestone-track only (Screening's integrity mechanism is the
+  // pushback taxonomy, not hints) — hidden entirely in screening mode rather
+  // than shown-then-declined.
+  if (hintBtn && !IS_SCREENING) {
+    hintBtn.style.display = '';
+    hintBtn.addEventListener('click', handleHintRequest);
+  }
+
+  // Hard lock UI: replaces the editor/output/chat panes with a neutral
+  // "this session has ended" message and permanently disables Run/Submit/chat,
+  // for a cid whose session is already submitted or expired. No transcript or
+  // editor content is ever fetched for this case (see bootstrapSession()).
+  function showSessionEnded() {
+    const panes = document.getElementById('panes');
+    const ended = document.getElementById('session-ended');
+    const indicator = document.getElementById('progress-indicator');
+    if (panes) panes.style.display = 'none';
+    if (ended) ended.classList.add('visible');
+    if (indicator) indicator.style.display = 'none';
+    if (progressTimerInterval) {
+      clearInterval(progressTimerInterval);
+      progressTimerInterval = null;
+    }
+    setBusy(true);
+    setChatBusy(true);
+  }
+
   // Resolve the session BEFORE the opening turn. If a prior session was
   // rehydrated we replay its transcript instead of firing the "start" trigger
   // again — otherwise a reload would append a duplicate opening message and
@@ -1027,6 +1292,10 @@ if (chatHistoryEl && chatInputEl && chatSendBtn) {
     setChatBusy(true);
     bootstrapSession()
       .then((restored) => {
+        if (restored && restored.ended) {
+          showSessionEnded();
+          return; // no opening turn, no transcript fetch, nothing further
+        }
         if (restored && restored.otpLocked) {
           const notice =
             restored.otpLocked === 'otp_used' ? OTP_USED_NOTICE : OTP_INVALID_NOTICE;
@@ -1045,6 +1314,7 @@ if (chatHistoryEl && chatInputEl && chatSendBtn) {
         if (restored) rehydrateMilestone(restored);
         if (restored) rehydrateProblem(restored);
         if (restored) rehydrateEditor(restored);
+        if (restored) startProgressIndicator(restored);
         setChatBusy(false);
         if (!hadTranscript) {
           // Fresh session (or an empty one): kick off the bot's opening message.

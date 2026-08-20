@@ -69,7 +69,13 @@ if (/:3000\b/.test(BASE)) {
 }
 
 // Case-insensitive substring match, auditable and explicit.
-const DIALECT_KEYWORDS = ['postgres', 'mysql', 'sql server', 'standard sql dialect', 'any sql dialect'];
+// Corrected per the integrity-review feedback pass: the platform used to
+// claim "standard MySQL syntax" while the real engine is DuckDB, so a
+// candidate writing correct, idiomatic MySQL could hit a dialect-specific
+// engine error with no way to know it wasn't their mistake. The prompt now
+// names DuckDB explicitly instead of claiming broad MySQL/Postgres/SQL
+// Server compatibility.
+const DIALECT_KEYWORDS = ['duckdb'];
 
 function mentionsDialect(answer) {
   const lower = answer.toLowerCase();

@@ -15,6 +15,7 @@
       <div class="identity-modal">
         <h2>Before you begin</h2>
         <p>Optional — helps us tie your session to your application. You can leave this blank.</p>
+        <p>This session records your activity in the editor and browser tab (for example: typing, pasting, and switching tabs) so reviewers can understand your process. It does not affect grading.</p>
         <label for="identity-name-input">Name</label>
         <input id="identity-name-input" type="text" autocomplete="name" />
         <label for="identity-email-input">Email</label>
@@ -25,30 +26,62 @@
       </div>
     </div>
 
+    <!-- Submit confirmation — shown on every click of Submit, before the
+         grading request fires. Wired up in main.js. -->
+    <div id="confirm-modal-backdrop" class="confirm-modal-backdrop">
+      <div class="confirm-modal">
+        <h2>Submit this answer?</h2>
+        <p>This is your final submission for this milestone. You won't be able to change your query afterward.</p>
+        <div class="confirm-modal-actions">
+          <button id="confirm-cancel-btn" class="btn btn-cancel" type="button">Cancel</button>
+          <button id="confirm-submit-btn" class="btn btn-submit" type="button">Yes, submit</button>
+        </div>
+      </div>
+    </div>
+
     <header class="topbar">
       <h1>PulsePoint SQL Challenge</h1>
-      <div class="milestone" id="milestone-controls">
-        <label for="milestone-select">Milestone:</label>
-        <!-- Read-only status display: the milestone is driven by the server
-             (session state via /api/grade) and the ?milestone= URL param, set
-             programmatically by main.js. Disabled so candidates cannot change
-             it manually — grading always uses the server's session milestone. -->
-        <select id="milestone-select" disabled>
-          <option value="basic" selected>basic</option>
-          <option value="intermediate">intermediate</option>
-          <option value="advanced">advanced</option>
-        </select>
-      </div>
-      <!-- Screening mode (Track A) indicator; shown by main.js in place of the
-           milestone dropdown. Default-hidden via inline display:none so it never
-           appears in Milestone-bot mode (Track B). -->
-      <div class="problem-indicator" id="problem-indicator" style="display: none;">
-        <span class="problem-label">Screening Problem:</span>
-        <span class="problem-value" id="problem-value"></span>
+      <div class="topbar-right">
+        <!-- Progress/timer indicator. Milestone track shows "Question X of 3"
+             (one per milestone) + a countdown; Screening shows the countdown
+             only (there's no fixed question count for a single open-ended
+             problem). Hidden until main.js has real createdAt/TTL data to
+             show, so it never flashes "-- of --" or "--:--" on load. -->
+        <div class="progress-indicator" id="progress-indicator" style="display: none;">
+          <span class="progress-label" id="progress-question-label" style="display: none;">Question</span>
+          <span class="progress-value" id="progress-question-value" style="display: none;"></span>
+          <span class="progress-timer" id="progress-timer"></span>
+        </div>
+        <div class="milestone" id="milestone-controls">
+          <label for="milestone-select">Milestone:</label>
+          <!-- Read-only status display: the milestone is driven by the server
+               (session state via /api/grade) and the ?milestone= URL param, set
+               programmatically by main.js. Disabled so candidates cannot change
+               it manually — grading always uses the server's session milestone. -->
+          <select id="milestone-select" disabled>
+            <option value="basic" selected>basic</option>
+            <option value="intermediate">intermediate</option>
+            <option value="advanced">advanced</option>
+          </select>
+        </div>
+        <!-- Screening mode (Track A) indicator; shown by main.js in place of the
+             milestone dropdown. Default-hidden via inline display:none so it never
+             appears in Milestone-bot mode (Track B). -->
+        <div class="problem-indicator" id="problem-indicator" style="display: none;">
+          <span class="problem-label">Screening Problem:</span>
+          <span class="problem-value" id="problem-value"></span>
+        </div>
       </div>
     </header>
 
-    <main class="panes">
+    <!-- Session-ended lock screen — shown instead of <main class="panes"> when
+         GET /api/session/:cid reports { ended: true } (submitted or expired).
+         Toggled in main.js; the panes below stay in the DOM but hidden. -->
+    <div id="session-ended" class="session-ended">
+      <p>This session has ended. Please contact your recruiter if you need a new link.</p>
+    </div>
+
+    <main class="panes" id="panes">
       <!-- Left pane: SQL editor + actions -->
       <section class="pane pane-left" role="region" aria-label="SQL Editor">
         <div class="pane-header">
@@ -69,6 +102,15 @@
         <div id="output" class="output" aria-live="polite" aria-label="Query results">
           <div class="message info">Write a query and click Run.</div>
         </div>
+        <!-- Run history — every Run attempt since the last Submit, sourced
+             from the client's own runLog (see renderRunHistory() in main.js).
+             Resets on Submit, same as the behavioral sample it's built from. -->
+        <div class="run-history">
+          <div class="run-history-head">
+            <span>Run history</span>
+          </div>
+          <div id="run-history-list"></div>
+        </div>
       </section>
 
       <!-- Right pane: in-page chat with the assistant bot (screening or
@@ -77,6 +119,13 @@
       <section class="pane pane-chat" role="region" aria-label="Assistant Chat">
         <div class="pane-header">
           <span class="pane-title">Assistant</span>
+          <!-- Milestone track only (hints aren't offered during screening);
+               hidden by default, shown by main.js. Capped server-side at
+               HINT_MAX_PER_MILESTONE — a candidate never sees more hints
+               than that regardless of how many times this is clicked. -->
+          <div class="actions">
+            <button id="hint-btn" class="btn btn-run" type="button" style="display: none;">Ask for a hint</button>
+          </div>
         </div>
         <div id="chat-history" class="chat-history" aria-live="polite" aria-label="Conversation with assistant"></div>
         <div class="chat-input-row">

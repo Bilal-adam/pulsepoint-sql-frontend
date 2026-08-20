@@ -279,8 +279,13 @@ async function main() {
     check('milestone session has NO screeningFollowupTurns field', !('screeningFollowupTurns' in md), JSON.stringify(Object.keys(md)));
     check('milestone session has NO screeningApproachResolved field', !('screeningApproachResolved' in md));
     check(
+      // Updated for the personalized-greeting feature (candidateName threaded
+      // through), a deliberate, unrelated change — not a regression from the
+      // screening code-invitation work this test actually covers.
       'milestonePresentSystem() call site in source is untouched',
-      source.includes('milestonePresentSystem(oldMilestone, formatRunHistoryForPrompt(session))'),
+      source.includes(
+        'milestonePresentSystem(oldMilestone, formatRunHistoryForPrompt(session), session.candidateName)'
+      ),
     );
 
     console.log('\nTest 8: session.pushbackSignals recording unaffected');

@@ -27,10 +27,13 @@
  * Usage:
  *   node test_pushback_signal_extraction.js
  *     (offline tests only — Tests 1-3 always run, no server needed)
- *   BASE=http://127.0.0.1:3000 node test_pushback_signal_extraction.js
- *     (adds Tests 4-5 against a server started with MOCK_CLAUDE=true;
- *      PULSEPOINT_API_BASE_URL can point anywhere reachable or unreachable —
- *      this suite never calls /api/grade or /api/run)
+ *   BASE=http://127.0.0.1:3000 ADMIN_SECRET=test-secret \
+ *     node test_pushback_signal_extraction.js
+ *     (adds Tests 4-5 against a server started with MOCK_CLAUDE=true and the
+ *      SAME ADMIN_SECRET, required by the integrity-summary endpoint — see
+ *      server.js requireAdminAuth(); PULSEPOINT_API_BASE_URL can point
+ *      anywhere reachable or unreachable, this suite never calls /api/grade
+ *      or /api/run)
  */
 
 const fs = require('fs');
@@ -38,6 +41,7 @@ const path = require('path');
 
 const SERVER_PATH = path.join(__dirname, 'server.js');
 const BASE = process.env.BASE || '';
+const ADMIN_SECRET = process.env.ADMIN_SECRET || '';
 
 let passed = 0;
 let failed = 0;
@@ -192,7 +196,9 @@ async function main() {
     return { status: res.status, data: await res.json() };
   }
   async function summary(cid) {
-    const res = await fetch(`${BASE}/api/session/${encodeURIComponent(cid)}/integrity-summary`);
+    const res = await fetch(`${BASE}/api/session/${encodeURIComponent(cid)}/integrity-summary`, {
+      headers: { 'x-admin-secret': ADMIN_SECRET },
+    });
     return { status: res.status, data: await res.json().catch(() => null) };
   }
   async function debug(id) {

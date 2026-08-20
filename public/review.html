@@ -76,6 +76,12 @@
         font-weight: 700;
       }
 
+      .stat-sub {
+        font-size: 11px;
+        color: var(--muted);
+        margin-top: 2px;
+      }
+
       .badge-bulk {
         display: inline-block;
         font-size: 11px;
@@ -129,6 +135,179 @@
       .load-message.error {
         color: var(--error-text);
       }
+
+      /* Reviewer secret gate — same pattern/credentials as admin.html's
+         x-admin-secret row. Shown until a request with a matching secret
+         succeeds; this page has no server-rendered "logged in" state, so the
+         gate simply re-shows itself on a 401. */
+      .review-secret-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 20px;
+      }
+
+      .review-secret-row label {
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      .review-secret-row input {
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        color: var(--text);
+        padding: 6px 10px;
+        font-size: 13px;
+        min-width: 220px;
+      }
+
+      /* SQL Version History — one block per run/submit, with a coarse
+         line-level diff against the previous entry. */
+      .version-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .version-item {
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 10px 14px;
+      }
+
+      .version-item-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 12px;
+        color: var(--muted);
+        margin-bottom: 6px;
+      }
+
+      .version-item-head .final-tag {
+        color: #4ade80;
+        font-weight: 700;
+        text-transform: uppercase;
+        font-size: 10px;
+        letter-spacing: 0.5px;
+      }
+
+      .version-diff {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12.5px;
+        line-height: 1.6;
+        white-space: pre-wrap;
+      }
+
+      .diff-add {
+        color: #4ade80;
+      }
+
+      .diff-remove {
+        color: #f87171;
+        text-decoration: line-through;
+        opacity: 0.7;
+      }
+
+      /* Chat Transcript */
+      .transcript {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .transcript-msg {
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 10px 14px;
+        font-size: 13px;
+        line-height: 1.5;
+        white-space: pre-wrap;
+      }
+
+      .transcript-msg.assistant {
+        border-left: 2px solid var(--accent);
+      }
+
+      .transcript-msg.candidate {
+        border-left: 2px solid var(--muted);
+      }
+
+      .transcript-role {
+        font-size: 10px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        color: var(--muted);
+        margin-bottom: 4px;
+      }
+
+      .transcript-ts {
+        color: var(--muted);
+        font-size: 11px;
+        margin-left: 8px;
+        font-weight: 400;
+        text-transform: none;
+        letter-spacing: 0;
+      }
+
+      /* Hints */
+      .hint-item {
+        display: flex;
+        align-items: flex-start;
+        gap: 10px;
+        background: var(--panel-2);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 10px 14px;
+        margin-bottom: 8px;
+      }
+
+      .hint-tier {
+        flex-shrink: 0;
+        font-size: 10px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+        color: #93c5fd;
+        background: rgba(59, 130, 246, 0.15);
+        border: 1px solid var(--accent);
+        border-radius: 4px;
+        padding: 3px 7px;
+        white-space: nowrap;
+      }
+
+      .hint-body {
+        font-size: 13px;
+      }
+
+      .hint-meta {
+        color: var(--muted);
+        font-size: 11px;
+        margin-top: 3px;
+      }
+
+      /* Pushback raw-events drill-down */
+      .drill-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        color: var(--accent);
+        background: transparent;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 5px 10px;
+        cursor: pointer;
+        margin-top: 8px;
+      }
+
+      .drill-link:hover {
+        border-color: var(--accent);
+      }
     </style>
   </head>
   <body>
@@ -138,7 +317,12 @@
     </header>
 
     <main class="review-main">
-      <div id="load-message" class="load-message"></div>
+      <div id="review-secret-row" class="review-secret-row">
+        <label for="review-secret-input">Reviewer secret</label>
+        <input id="review-secret-input" type="password" autocomplete="off" />
+        <button id="review-unlock-btn" class="btn btn-run" type="button">Unlock</button>
+      </div>
+      <div id="load-message" class="load-message">Enter the reviewer secret and click Unlock.</div>
       <div id="review-content" style="display: none">
         <div id="status-line" class="review-status-line"></div>
 
@@ -148,14 +332,35 @@
         </section>
 
         <section class="section">
+          <h2>SQL Version History</h2>
+          <div id="version-history-content"></div>
+        </section>
+
+        <section class="section">
+          <h2>Chat Transcript</h2>
+          <div id="transcript-content"></div>
+        </section>
+
+        <section class="section">
           <h2>Behavioral Totals</h2>
           <div id="behavioral-content" class="stat-row"></div>
+        </section>
+
+        <section class="section">
+          <h2>Success Metrics</h2>
+          <div id="success-metrics-content" class="stat-row"></div>
+        </section>
+
+        <section class="section">
+          <h2>Hints</h2>
+          <div id="hints-content"></div>
         </section>
 
         <section class="section">
           <h2>Screening Pushback Signals</h2>
           <div id="pushback-summary-line" class="verdict-summary-line"></div>
           <div id="pushback-detail-content"></div>
+          <div id="pushback-raw-content" style="display: none"></div>
         </section>
 
         <section class="section">

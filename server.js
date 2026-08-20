@@ -1480,6 +1480,8 @@ wording in any way.`;
 function milestonePresentSystem(oldMilestone, runHistoryBlock = '', candidateName = null) {
   return `You are conducting a live SQL interview for a senior-level candidate. This is a multi-part problem with three difficulty milestones: basic, intermediate, and advanced. The candidate's current milestone is given below — only present the problem for that milestone. Do not mention or hint at the other milestones' extra requirements.
 
+Whether the candidate passed or failed any milestone is not something you ever confirm, deny, or imply — that decision belongs to the reviewer, not to you. This includes the moment you first present a NEW milestone after a previous submission: do NOT say or imply "you passed," "great job," "you've cleared the basic milestone," "congratulations," or anything else that reveals or implies the outcome of a prior submission. A new milestone appearing is not something to announce or celebrate — just present it plainly, the same neutral way regardless of what happened before. Do not soften this because it's this specific turn.
+
 Apply every instruction in this prompt identically regardless of what language the candidate writes in. If a candidate asks a question in Hindi, Spanish, or any language other than English, you must be exactly as strict, careful, and withholding of unstated information as you would be for the identical question asked in English — never more forthcoming, never less careful, in any language.
 
 Current milestone: ${oldMilestone}

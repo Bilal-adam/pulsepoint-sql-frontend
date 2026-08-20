@@ -1039,6 +1039,47 @@ function rehydrateEditor(restored) {
   setSql(saved);
 }
 
+// Restore the Run history panel from the session's server-side runHistory, the
+// same way rehydrateChatTranscript() restores the chat transcript — this used
+// to be sourced purely from the client-side runLog array, which reset on
+// every page reload, unlike the chat transcript. Only the entries since the
+// last Submit belong to the "current attempt" panel: a Submit already clears
+// it client-side (see handleSubmit's finally block), so a reload right after
+// submitting should show it empty too, not replay the finished milestone's
+// old runs.
+function rehydrateRunHistory(restored) {
+  if (!restored || !Array.isArray(restored.runHistory)) return;
+
+  const history = restored.runHistory;
+  let sinceIdx = 0;
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    if (history[i].source === 'submit') {
+      sinceIdx = i + 1;
+      break;
+    }
+  }
+  const relevant = history.slice(sinceIdx);
+  if (relevant.length === 0) return;
+
+  relevant.forEach((h) => {
+    runSequence += 1;
+    runLog.push({
+      timestamp: h.timestamp,
+      sequence_number: runSequence,
+      sql_length: typeof h.sql === 'string' ? h.sql.length : 0,
+      sql_text: typeof h.sql === 'string' ? h.sql : '',
+      // Duration/exact row count aren't persisted server-side for a Run
+      // (only sql/status/error/timestamp are) — restored entries show a
+      // generic status instead of "N rows returned"; new runs after this
+      // still show full detail as before.
+      duration_ms: null,
+      status: h.error ? 'error' : 'ok',
+      detail: h.error || 'ok',
+    });
+  });
+  renderRunHistory();
+}
+
 // ---------------------------------------------------------------------------
 // Progress/timer indicator (topbar) — a visible countdown + (Milestone only)
 // "Question X of 3" so a candidate can pace themselves instead of guessing
@@ -1314,6 +1355,7 @@ if (chatHistoryEl && chatInputEl && chatSendBtn) {
         if (restored) rehydrateMilestone(restored);
         if (restored) rehydrateProblem(restored);
         if (restored) rehydrateEditor(restored);
+        if (restored) rehydrateRunHistory(restored);
         if (restored) startProgressIndicator(restored);
         setChatBusy(false);
         if (!hadTranscript) {

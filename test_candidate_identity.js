@@ -33,6 +33,12 @@ const CHROME_PATH =
   process.env.CHROME_PATH ||
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 
+// The integrity-summary endpoint now requires the shared reviewer/admin
+// secret (see server.js requireAdminAuth()) — this test spawns its own
+// server, so it sets and sends a throwaway one, same pattern as
+// test_ip_device_tracking.js / test_otp_flow.js.
+const TEST_ADMIN_SECRET = 'test-admin-secret-candidate-identity-throwaway';
+
 let passed = 0;
 let failed = 0;
 
@@ -204,7 +210,12 @@ async function main() {
   console.log(`    server :${PORT}, Chrome CDP :${CDP_PORT}`);
 
   const server = spawn(process.execPath, [path.join(__dirname, 'server.js')], {
-    env: { ...process.env, PORT: String(PORT), MOCK_CLAUDE: 'true' },
+    env: {
+      ...process.env,
+      PORT: String(PORT),
+      MOCK_CLAUDE: 'true',
+      ADMIN_SECRET: TEST_ADMIN_SECRET,
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const serverLog = [];
@@ -263,7 +274,9 @@ async function main() {
       JSON.stringify(sessionData2 && sessionData2.candidateEmail)
     );
 
-    const summaryRes2 = await fetch(`${BASE}/api/session/${encodeURIComponent(cid2)}/integrity-summary`);
+    const summaryRes2 = await fetch(`${BASE}/api/session/${encodeURIComponent(cid2)}/integrity-summary`, {
+      headers: { 'x-admin-secret': TEST_ADMIN_SECRET },
+    });
     const summaryData2 = await summaryRes2.json();
     check(
       'integrity-summary surfaces candidate_name',

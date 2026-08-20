@@ -20,14 +20,20 @@
  * comes back 'fail', which takes the deterministic FAIL_TONE_VARIANTS path
  * with NO LLM call. MOCK_CLAUDE is therefore not required for this suite.
  *
+ * The integrity-summary endpoint requires the shared reviewer/admin secret
+ * (see server.js requireAdminAuth()) — start the server with ADMIN_SECRET set
+ * to whatever you pass as ADMIN_SECRET below.
+ *
  * Run against a server started with the mock upstream:
  *   Terminal 1:  npm run mock
  *   Terminal 2:  PULSEPOINT_API_BASE_URL=http://localhost:4000 \
- *                PULSEPOINT_API_KEY=test-key-123 npm start
- *   Terminal 3:  BASE=http://127.0.0.1:3000 node test_integrity_summary.js
+ *                PULSEPOINT_API_KEY=test-key-123 ADMIN_SECRET=test-secret npm start
+ *   Terminal 3:  BASE=http://127.0.0.1:3000 ADMIN_SECRET=test-secret \
+ *                node test_integrity_summary.js
  */
 
 const BASE = process.env.BASE || 'http://127.0.0.1:3000';
+const ADMIN_SECRET = process.env.ADMIN_SECRET || '';
 
 let passed = 0;
 let failed = 0;
@@ -68,7 +74,9 @@ async function logScreeningBehavior(payload) {
 }
 
 async function summary(cid) {
-  const res = await fetch(`${BASE}/api/session/${encodeURIComponent(cid)}/integrity-summary`);
+  const res = await fetch(`${BASE}/api/session/${encodeURIComponent(cid)}/integrity-summary`, {
+    headers: { 'x-admin-secret': ADMIN_SECRET },
+  });
   const data = await res.json().catch(() => null);
   return { status: res.status, data };
 }
@@ -271,13 +279,19 @@ async function main() {
   // exactly what it was before this change. expectedKeys includes
   // candidate_name/candidate_email (added by the candidate-identity-capture
   // feature) since those are already part of the response by the time this
-  // test runs — not something reset_summary introduced.
+  // test runs — not something reset_summary introduced. Also includes
+  // device_info (Section 5c, IP/UA capture) — this list previously omitted
+  // it even though the endpoint has returned it for a while, a pre-existing
+  // gap in this assertion unrelated to reset_summary, corrected here — plus
+  // run_history, messages, and hints, added by the integrity-review feedback
+  // pass (SQL version history, chat transcript, and hint tracking).
   const { reset_summary: _omit, ...s1bWithoutReset } = s1b.data;
   const expectedKeys = [
     'conversation_id', 'stage', 'current_milestone', 'created_at',
-    'candidate_name', 'candidate_email', 'submissions',
+    'candidate_name', 'candidate_email', 'device_info', 'submissions',
     'paste_summary', 'focus_summary', 'total_submissions',
     'submissions_with_bulk_pattern', 'screening_pushback_summary',
+    'run_history', 'messages', 'hints',
   ].sort();
   check(
     'existing top-level keys unchanged (reset_summary is purely additive)',

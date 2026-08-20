@@ -127,7 +127,9 @@ async function main() {
     const sess1 = await getJson(`/api/session/${encodeURIComponent(cid1)}`);
     check('session exists', sess1.data && sess1.data.exists === true, JSON.stringify(sess1.data));
 
-    const summary1 = await getJson(`/api/session/${encodeURIComponent(cid1)}/integrity-summary`);
+    const summary1 = await getJson(`/api/session/${encodeURIComponent(cid1)}/integrity-summary`, {
+      'x-admin-secret': TEST_ADMIN_SECRET,
+    });
     check('integrity-summary status 200', summary1.status === 200, `status=${summary1.status}`);
     const di1 = summary1.data && summary1.data.device_info;
     check('device_info present', Boolean(di1), JSON.stringify(di1));
@@ -156,7 +158,9 @@ async function main() {
 
     // -----------------------------------------------------------------------
     console.log('\nTest 3: integrity-summary for the OTP-created session matches captured device_info');
-    const summary2 = await getJson(`/api/session/${encodeURIComponent(cid2)}/integrity-summary`);
+    const summary2 = await getJson(`/api/session/${encodeURIComponent(cid2)}/integrity-summary`, {
+      'x-admin-secret': TEST_ADMIN_SECRET,
+    });
     const di2 = summary2.data && summary2.data.device_info;
     check('device_info.ip matches consumingIp', di2 && di2.ip === entry2.consumingIp, `${di2 && di2.ip} vs ${entry2 && entry2.consumingIp}`);
     check(

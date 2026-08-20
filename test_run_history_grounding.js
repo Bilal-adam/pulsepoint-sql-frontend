@@ -33,6 +33,16 @@ const MOCK_PORT = Number(process.env.RHG_MOCK_PORT || 4041);
 const BFF_PORT = Number(process.env.RHG_BFF_PORT || 3341);
 const BASE = `http://127.0.0.1:${BFF_PORT}`;
 
+// Read the real cap out of server.js instead of hardcoding it here, so this
+// test can't silently drift out of sync with it again.
+const SERVER_SRC = fs.readFileSync(path.join(__dirname, 'server.js'), 'utf8');
+const RUN_HISTORY_MAX = Number(
+  (SERVER_SRC.match(/const RUN_HISTORY_MAX = (\d+);/) || [])[1]
+);
+if (!Number.isInteger(RUN_HISTORY_MAX) || RUN_HISTORY_MAX < 1) {
+  throw new Error('Could not read RUN_HISTORY_MAX out of server.js');
+}
+
 let passed = 0;
 let failed = 0;
 function check(name, cond, detail) {
@@ -238,20 +248,27 @@ async function main() {
     check('entry.error matches upstream error text', entry2.error === QUERY_ERROR_TEXT, entry2.error);
 
     // -------------------------------------------------------------------------
-    console.log('\nTest 3: six consecutive /api/run calls cap runHistory at RUN_HISTORY_MAX (5), oldest dropped');
+    console.log(
+      `\nTest 3: ${RUN_HISTORY_MAX + 1} consecutive /api/run calls cap runHistory at RUN_HISTORY_MAX (${RUN_HISTORY_MAX}), oldest dropped`
+    );
     const c3 = await newMilestoneSession('rhg-3');
-    for (let n = 1; n <= 6; n += 1) {
+    for (let n = 1; n <= RUN_HISTORY_MAX + 1; n += 1) {
       await run({ sql: `SELECT ${n} AS call_number`, conversation_id: c3 });
     }
     const d3 = await debugSession(c3);
-    check('runHistory length is exactly 5', d3.runHistory.length === 5, `len=${d3.runHistory.length}`);
+    check(
+      `runHistory length is exactly ${RUN_HISTORY_MAX}`,
+      d3.runHistory.length === RUN_HISTORY_MAX,
+      `len=${d3.runHistory.length}`
+    );
     const survivingCalls = d3.runHistory.map((h) => {
       const m = h.sql.match(/SELECT (\d+) AS call_number/);
       return m ? Number(m[1]) : null;
     });
+    const expectedSurviving = Array.from({ length: RUN_HISTORY_MAX }, (_, i) => i + 2);
     check(
-      'surviving entries are calls 2-6 (not 1-5), oldest dropped first',
-      JSON.stringify(survivingCalls) === JSON.stringify([2, 3, 4, 5, 6]),
+      `surviving entries are calls 2-${RUN_HISTORY_MAX + 1} (not 1-${RUN_HISTORY_MAX}), oldest dropped first`,
+      JSON.stringify(survivingCalls) === JSON.stringify(expectedSurviving),
       JSON.stringify(survivingCalls)
     );
 

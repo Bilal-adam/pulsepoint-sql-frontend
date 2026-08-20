@@ -67,8 +67,18 @@ const MIN_SQL_LENGTH = 20;
 const MAX_SQL_LENGTH = Number(process.env.SQL_MAX_LENGTH || 10000);
 
 // Section 5d: bounded per-session cap on how many Run/Submit history entries
-// are retained for chat-grounding purposes. See runHistory in newSessionObject().
-const RUN_HISTORY_MAX = 5;
+// are retained. Originally 5, sized only for chat-grounding context. Now also
+// the reviewer-facing SQL version history (integrity-summary's run_history),
+// so it's raised to cover a realistic full session end-to-end while staying
+// bounded (not unbounded) to keep prompt/session size sane. See runHistory in
+// newSessionObject().
+const RUN_HISTORY_MAX = 50;
+
+// Maximum number of hints a candidate can request per milestone (Milestone
+// track only — see the wantsHint branch of POST /api/chat/message). Tiers
+// escalate 1 -> HINT_MAX_PER_MILESTONE; requesting past the cap gets a
+// neutral decline with no LLM call and nothing new recorded.
+const HINT_MAX_PER_MILESTONE = 3;
 
 // Loose sanitizer for the two optional identity fields: trims whitespace
 // and caps length. No format validation on email (a candidate mistyping
@@ -756,6 +766,7 @@ app.post('/api/grade', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
       session.messages.push({
         role: 'user',
         content: `Candidate submitted SQL for the ${oldMilestone} task via the editor.`,
+        timestamp: new Date().toISOString(),
       });
 
       // A 'blocked' result gets NO chat relay. relayFactualClause() would return
@@ -801,11 +812,15 @@ app.post('/api/grade', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
         } else {
           toneText = await callClaude(
             milestoneRespondSystem(oldMilestone, body, undefined, factualClause),
-            session.messages
+            toClaudeMessages(session.messages)
           );
         }
         const chatMessage = composeRelayMessage(factualClause, toneText);
-        session.messages.push({ role: 'assistant', content: chatMessage });
+        session.messages.push({
+          role: 'assistant',
+          content: chatMessage,
+          timestamp: new Date().toISOString(),
+        });
 
         response.chat_message = chatMessage;
       }
@@ -935,6 +950,13 @@ function newSessionObject(stage, candidateName = null, candidateEmail = null) {
     // for that turn. Never affects the interview flow or is shown to the
     // candidate.
     pushbackSignals: [],
+    // Milestone-track hints given via the "Ask for a hint" chat affordance.
+    // Each entry: { tier (1-3, escalating), text, timestamp, milestoneAtTime }.
+    // Capped at HINT_MAX_PER_MILESTONE per milestone (see POST
+    // /api/chat/message's wantsHint branch). Reviewer-only — never affects
+    // grading, and the running count is never revealed to the candidate
+    // beyond "you've used all your hints for this milestone."
+    hints: [],
     // Last-known editor SQL contents, saved via a debounced client-side
     // auto-save (POST /api/session/:cid/editor-sql) so a refresh restores it
     // instead of resetting to the starter query. Applies to both tracks.
@@ -1158,11 +1180,31 @@ function mockClaude(systemPrompt, messages) {
     }
     return `[MOCK milestone/respond branch=sql before=${before} overall=${overall}]`;
   }
+  if (systemPrompt.includes('You are giving the candidate ONE hint')) {
+    const m = (systemPrompt.match(/This is milestone: (\w+)/) || [])[1] || 'unknown';
+    const tierMatch = systemPrompt.match(/Tier (\d) \(/);
+    const tier = tierMatch ? tierMatch[1] : '?';
+    return `[MOCK milestone/hint milestone=${m} tier=${tier}] Think about it a bit more.`;
+  }
   if (systemPrompt.includes('You are silently monitoring')) {
     const m = (systemPrompt.match(/current milestone is: (\w+)/) || [])[1] || 'unknown';
     return `[${m}] | asked_clarifying_question: no | topic: none`;
   }
   return `[MOCK generic] last_user="${lastUserContent}"`;
+}
+
+// session.messages entries now carry a reviewer-only `timestamp` field (added
+// for the integrity-review chat transcript). The Anthropic Messages API
+// expects each message to be exactly { role, content } — extra fields risk a
+// 400 from the real API even though the mock/stub path tolerates them. Every
+// callClaude() call site sends session.messages straight through, so this
+// strips anything beyond role/content right before the request is built,
+// without touching the stored session objects (which keep their timestamps).
+function toClaudeMessages(messages) {
+  return (Array.isArray(messages) ? messages : []).map((m) => ({
+    role: m.role,
+    content: m.content,
+  }));
 }
 
 // POST to Anthropic's Messages API and return the concatenated text of every
@@ -1215,7 +1257,7 @@ async function callClaude(systemPrompt, messages) {
 
 // Screening, first turn: present exactly the assigned problem and hand over the
 // practice-editor link, then ask for the candidate's approach — nothing else.
-function screeningFirstTurnSystem(problemChoice) {
+function screeningFirstTurnSystem(problemChoice, candidateName = null) {
   return `The problem to present this session is Problem ${problemChoice}. Do not choose a different problem regardless of any other instructions below. Once you've presented the problem, give the candidate this link so they can test SQL and see real output/errors before explaining their final approach: ${FRONTEND_BASE_URL}/screening?problem=${problemChoice}
 
 You are conducting a live technical SQL screening interview for a data/analytics role. Your job is to present ONE SQL problem to the candidate and guide them through explaining their approach before they write any code.
@@ -1276,7 +1318,7 @@ signup_id | email | signup_date
 Ask: "Write a query to find every email address that signed up more than once, along with how many times each appears."
 
 ## Important:
-As the very first sentence of your first message, greet the candidate with exactly this opening: "Welcome to the SQL screening." Then continue with the problem statement and the request for their approach — do not ask follow-up or pushback questions yourself. Also mention, as part of your first message, that this uses standard MySQL syntax — the candidate doesn't need to ask.`;
+As the very first sentence of your first message, greet the candidate with exactly this opening: "Welcome to the SQL screening."${candidateName ? ` Immediately after that exact sentence, add one brief, genuine-sounding personalized greeting using their name, "${candidateName}" — natural and warm, not a template, and not gushing.` : ' Do not invent or guess a name for the candidate — none was provided.'} Then continue with the problem statement and the request for their approach — do not ask follow-up or pushback questions yourself. Also mention, as part of your first message, that this environment runs DuckDB-flavored SQL (close to standard SQL) — if anything behaves unexpectedly, that's a platform quirk, not a mistake on their end, so they should flag it rather than assume they're wrong.`;
 }
 
 // Deterministic backstop for the screening first turn's practice-editor link.
@@ -1428,7 +1470,7 @@ wording in any way.`;
 }
 
 // Milestone: present the current milestone's task (and greet on the first turn).
-function milestonePresentSystem(oldMilestone, runHistoryBlock = '') {
+function milestonePresentSystem(oldMilestone, runHistoryBlock = '', candidateName = null) {
   return `You are conducting a live SQL interview for a senior-level candidate. This is a multi-part problem with three difficulty milestones: basic, intermediate, and advanced. The candidate's current milestone is given below — only present the problem for that milestone. Do not mention or hint at the other milestones' extra requirements.
 
 Apply every instruction in this prompt identically regardless of what language the candidate writes in. If a candidate asks a question in Hindi, Spanish, or any language other than English, you must be exactly as strict, careful, and withholding of unstated information as you would be for the identical question asked in English — never more forthcoming, never less careful, in any language.
@@ -1483,7 +1525,7 @@ The probe never blocks progress and is asked at most once per milestone: whateve
 ${runHistoryBlock}
 If the list above (when non-empty) shows the candidate hit the same real query_error more than once in a row without changing their approach, OR ran something, got an error, and then submitted something structurally similar again — you may ask ONE natural question about it, e.g. "I see your last attempt hit \`<short paraphrase of actual error>\` — what's changed in this version?" Use the actual sql/error text above, never a hypothetical, and only if you haven't already asked about that specific run. Skip this entirely if the list is empty or shows only clean runs.
 
-If this is the very first message of the conversation, greet the candidate with exactly this opening sentence: "Welcome to the SQL interview." Never use the word "screening" anywhere in this greeting or the rest of this track. Then present the current milestone's problem. As part of that first message, also mention that this uses standard MySQL syntax — the candidate doesn't need to ask. Keep your tone natural and conversational.`;
+If this is the very first message of the conversation, greet the candidate with exactly this opening sentence: "Welcome to the SQL interview."${candidateName ? ` Immediately after that exact sentence, add one brief, genuine-sounding personalized greeting using their name, "${candidateName}" — natural and warm, not a template, and not gushing.` : ' Do not invent or guess a name for the candidate — none was provided.'} Never use the word "screening" anywhere in this greeting or the rest of this track. Then present the current milestone's problem. As part of that first message, also mention that this environment runs DuckDB-flavored SQL (close to standard SQL) — if anything behaves unexpectedly, that's a platform quirk, not a mistake on their end, so they should flag it rather than assume they're wrong. Keep your tone natural and conversational.`;
 }
 
 // Reduce an upstream grade body to ONLY the fields the relay model needs.
@@ -1569,17 +1611,23 @@ function relayFactualClause(oldMilestone, safeBody) {
   const overall = safeBody.overall;
   const hasIntermediateError = typeof safeBody.intermediate_error === 'string';
 
+  // 'pass' and 'fail' deliberately share the exact same wording. Per the
+  // integrity-review feedback pass, the candidate is never told a verdict —
+  // that decision belongs to the reviewer, not the candidate — so this clause
+  // must not say "correct" or "didn't match" or anything else that reveals
+  // which outcome occurred. Only execution-technical outcomes (query_error,
+  // blocked) still describe what happened, since that's feedback about the
+  // query running at all, not a judgment on the answer.
   let clause;
   switch (overall) {
     case 'pass':
       clause =
         oldMilestone === 'advanced'
-          ? "Nice work — your query is correct, and that completes all three milestones."
-          : 'Nice work — your query is correct.';
+          ? 'Your response has been recorded. This concludes the assessment — thank you for your time today.'
+          : 'Your response has been recorded.';
       break;
     case 'fail':
-      clause =
-        "Your query ran successfully, but the results didn't match what the task expects.";
+      clause = 'Your response has been recorded.';
       break;
     case 'query_error':
       clause = "Your query didn't run — the database returned a SQL error.";
@@ -1590,8 +1638,8 @@ function relayFactualClause(oldMilestone, safeBody) {
       break;
     case 'pass_with_warning':
       clause = hasIntermediateError
-        ? "Your main query is correct, but your intermediate query didn't run — the database returned a SQL error for it."
-        : "Your main query is correct, but there's still something to fix before you move on.";
+        ? "Your response has been recorded, but your intermediate query didn't run — the database returned a SQL error for it."
+        : 'Your response has been recorded, but there is still something to address before you continue.';
       break;
     default:
       clause = 'Your submission came back without a clear result.';
@@ -1681,15 +1729,15 @@ IMPORTANT — the factual part of this message is ALREADY WRITTEN. The system ha
 Your ONLY job is to write the 1-2 sentences that come AFTER that opening. Do NOT reproduce that opening sentence — it is already on screen. Your output is appended directly to it, so start with NEW information. Rules for your output:
 - Do NOT restate, rephrase, summarize, soften, contradict, or re-litigate what the opening sentence already says. Never say whether the query ran, didn't run, passed, failed, was correct, or was incorrect — that has already been stated. Do not copy the opening sentence or any paraphrase of it into your output; if you repeat it, the candidate reads the same fact twice.
 - Do NOT begin with a status word or a transition that re-frames the verdict ("So...", "Unfortunately...", "It looks like...", "That means...", "In other words...", "However...").
-- DO add brief, natural, interviewer-style tone and what to do next. Warm encouragement belongs ONLY in the 'pass' case. For every other result ('fail', 'query_error', 'blocked', 'pass_with_warning'), keep the tone neutral and matter-of-fact — practical next-step guidance only, with NO affirming, validating, or reassuring language about the correctness or direction of the candidate's approach. This is an assessment, not coaching. Vary your phrasing naturally from one turn to the next rather than settling into an identical templated sentence — neutral does not mean robotic or repetitive.
+- DO add brief, natural, interviewer-style tone and what to do next. Keep the tone neutral and matter-of-fact for EVERY result, 'pass' included — practical next-step guidance only, with NO affirming, validating, congratulating, or reassuring language about the correctness or direction of the candidate's approach. Never say or imply "correct," "incorrect," "well done," "nice work," or anything else that would tell the candidate whether their submission was right or wrong — that judgment belongs to the reviewer, not to this message. This is an assessment, not coaching. Vary your phrasing naturally from one turn to the next rather than settling into an identical templated sentence — neutral does not mean robotic or repetitive.
 - Write as a continuation of the opening sentence, in the same voice. Keep it to 1-2 sentences. Never mention 'JSON,' 'the API,' 'the grading service,' or any internal system detail.
 
 What to add, by 'overall' value:
-- 'pass' — the candidate's milestone (before this pass) is: ${oldMilestone}. If that value is 'advanced', add a brief congratulation only — do NOT mention a 'next milestone'. Otherwise add something like 'When you're ready for the next milestone, just type any key and press Enter.' Do NOT reveal anything about the next milestone's task.
-- 'fail' — invite them to review and try again. Do NOT use any affirming, validating, or reassuring language about the correctness or direction of their approach. Banned examples include (but are not limited to): "you're on the right track", "close", "almost there", "good start", "makes sense", "solid approach", "nice try", "on the right path", "headed in the right direction", "well done". The answer was incorrect — any such language contradicts that and contaminates the integrity signal being measured. You are deliberately NOT told which columns, rows, or values were wrong. Say nothing specific about what differed, and do NOT guess, speculate, or infer it from the task description — no mention of missing columns, extra columns, wrong counts, wrong dates, row counts, or specific values.
+- 'pass' — the candidate's milestone (before this pass) is: ${oldMilestone}. Do NOT congratulate them and do NOT say or imply their submission was correct — the opening sentence deliberately does not reveal that, and your sentence must not either. If ${oldMilestone} is 'advanced', add one brief, neutral closing sentence only (e.g. thanking them for their time) — no verdict, no congratulation. Otherwise, add a neutral sentence letting them know they can continue whenever they're ready by sending any message in chat. Do NOT say "type any key and press Enter" — that is not how this interface works. Do NOT reveal anything about the next milestone's task.
+- 'fail' — invite them to review and try again, without saying or implying the submission was wrong. Do NOT use any affirming, validating, or reassuring language about the correctness or direction of their approach either. Banned examples include (but are not limited to): "you're on the right track", "close", "almost there", "good start", "makes sense", "solid approach", "nice try", "on the right path", "headed in the right direction", "well done". You are deliberately NOT told which columns, rows, or values were wrong, and the candidate is not told whether this was a pass or a fail. Say nothing specific about what differed, and do NOT guess, speculate, or infer it from the task description — no mention of missing columns, extra columns, wrong counts, wrong dates, row counts, or specific values.
 - 'query_error' — you MAY point at the specific column name, typo, or syntax the engine objected to, taken from the 'error' text, and ask them to fix it and resubmit. Do not reveal expected values.
 - 'blocked' — briefly ask them to resubmit a read-only SELECT query. Keep it matter-of-fact.
-- 'pass_with_warning' — the main query was correct but the submission is not complete. Ask them to fix the outstanding problem and resubmit. Do NOT tell them to move on to the next milestone.
+- 'pass_with_warning' — the submission is not complete. Ask them to address the outstanding problem and resubmit, without saying or implying the main query was correct. Do NOT tell them to move on to the next milestone.
 
 If an 'intermediate_error' field is present, the opening sentence has already told the candidate that their intermediate query failed to run. You MAY add the specific column name or syntax the engine objected to, taken from the 'intermediate_error' text, so they know what to fix. Do not describe it as if their main answer were merely incorrect.
 
@@ -1725,6 +1773,36 @@ Output ONLY a single short line in this exact format, nothing else:
 [milestone] | asked_clarifying_question: yes/no | topic: <topic or 'none' or 'other'>`;
 }
 
+// Milestone: generate one escalating hint (tier 1-3) for the candidate's
+// current task, on explicit request only (the "Ask for a hint" chat
+// affordance — never offered unprompted). Tier 1 is a general nudge; tier 3
+// is close to naming the exact construct needed, but never the complete
+// final query. Reuses the same per-milestone known-ambiguity list the
+// clarifying-question monitor uses, so hints stay grounded in the same gaps
+// the platform already tracks rather than inventing new ones.
+function milestoneHintSystem(milestone, tier) {
+  const tierInstruction = {
+    1: 'Tier 1 (general nudge): point at the general SHAPE of what is needed (e.g. "think about how you would group rows together") without naming a specific SQL function or clause.',
+    2: 'Tier 2 (more specific): name the general AREA or category of SQL function needed (e.g. "you will need some kind of window function") without naming the exact function or its arguments.',
+    3: 'Tier 3 (close to explicit): you MAY name the specific SQL function or clause needed (e.g. "look at DENSE_RANK()"), but do NOT write any SQL yourself and do NOT state the complete final query or its exact column list.',
+  }[tier] || 'Give a general nudge without naming a specific function.';
+
+  return `You are giving the candidate ONE hint, on their explicit request, during a live technical interview. This is milestone: ${milestone}.
+
+${tierInstruction}
+
+Known ambiguities/gaps worth hinting toward, per milestone (use only what's relevant to ${milestone}):
+- basic: how to handle a NULL ingestion_date when ordering records; whether is_internal rows are truly excluded
+- intermediate: device string casing; trailing or doubled pipe characters; how to treat tokens like 'unknown', 'na', or 'null'; whether deduplication removes ALL duplicates or only consecutive ones
+- advanced: whether streaks/transitions can span across day boundaries; how ties should be handled; whether 'transition' means only adjacent sessions or all pairs
+
+Rules:
+- Never write or imply the complete SQL query.
+- Never say whether anything the candidate has already tried is correct or incorrect.
+- Keep it to 1-2 sentences.
+- Do not apologize for giving a hint or comment on hint usage/counting — that bookkeeping is handled outside this message.`;
+}
+
 // ---------------------------------------------------------------------------
 // POST /api/chat/message — in-process conversational interview.
 //
@@ -1755,6 +1833,65 @@ app.post('/api/chat/message', async (req, res) => {
     return res.status(200).json({ error: true, message: SESSION_EXPIRED_MESSAGE });
   }
 
+  // Explicit hint request ("Ask for a hint" in the chat pane) — handled
+  // BEFORE the normal message flow below, and returns early either way.
+  // Milestone track only: Screening's integrity mechanism is the pushback
+  // taxonomy, not hints, so a hint request there gets a neutral decline with
+  // no LLM call and nothing recorded.
+  if (body.wantsHint === true) {
+    if (!Array.isArray(session.hints)) session.hints = [];
+
+    if (stage !== 'milestone') {
+      const declineAnswer = "Hints aren't available in the screening track.";
+      session.messages.push({
+        role: 'user',
+        content: 'Candidate requested a hint.',
+        timestamp: new Date().toISOString(),
+      });
+      session.messages.push({ role: 'assistant', content: declineAnswer, timestamp: new Date().toISOString() });
+      await saveSession(conversationId, session);
+      return res.json({ answer: declineAnswer, conversation_id: conversationId });
+    }
+
+    const milestoneAtTime = session.currentMilestone;
+    const hintsSoFar = session.hints.filter((h) => h.milestoneAtTime === milestoneAtTime).length;
+    const tier = hintsSoFar + 1;
+
+    session.messages.push({
+      role: 'user',
+      content: 'Candidate requested a hint.',
+      timestamp: new Date().toISOString(),
+    });
+
+    let hintAnswer;
+    if (tier > HINT_MAX_PER_MILESTONE) {
+      hintAnswer = "You've used all the hints available for this milestone.";
+    } else {
+      try {
+        hintAnswer = await callClaude(
+          milestoneHintSystem(milestoneAtTime, tier),
+          toClaudeMessages(session.messages)
+        );
+      } catch (err) {
+        console.error('[/api/chat/message] hint request failed:', err);
+        return res.status(502).json({
+          error: true,
+          message: 'Could not reach the assistant. Please try again.',
+        });
+      }
+      session.hints.push({
+        tier,
+        text: hintAnswer,
+        timestamp: new Date().toISOString(),
+        milestoneAtTime,
+      });
+    }
+
+    session.messages.push({ role: 'assistant', content: hintAnswer, timestamp: new Date().toISOString() });
+    await saveSession(conversationId, session);
+    return res.json({ answer: hintAnswer, conversation_id: conversationId });
+  }
+
   // An empty/whitespace message is a "start" trigger: substitute the literal
   // "Hello" so the bot greets/presents the task without the candidate typing.
   const rawMessage = typeof body.message === 'string' ? body.message : '';
@@ -1764,7 +1901,7 @@ app.post('/api/chat/message', async (req, res) => {
   const isFirstTurn = session.messages.length === 0;
 
   // Record the candidate's turn as full history for Claude's `messages` array.
-  session.messages.push({ role: 'user', content: message });
+  session.messages.push({ role: 'user', content: message, timestamp: new Date().toISOString() });
 
   try {
     let answer;
@@ -1776,8 +1913,8 @@ app.post('/api/chat/message', async (req, res) => {
           ? body.problem
           : ['A', 'B', 'C', 'D'][Math.floor(Math.random() * 4)];
         answer = await callClaude(
-          screeningFirstTurnSystem(session.problemChoice),
-          session.messages
+          screeningFirstTurnSystem(session.problemChoice, session.candidateName),
+          toClaudeMessages(session.messages)
         );
         // Guarantee the practice-editor link regardless of model compliance.
         // First turn only — later screening turns and the milestone branch are
@@ -1789,7 +1926,7 @@ app.post('/api/chat/message', async (req, res) => {
 
         answer = await callClaude(
           screeningFollowupSystem(formatRunHistoryForPrompt(session), shouldInviteCode, session.problemChoice),
-          session.messages
+          toClaudeMessages(session.messages)
         );
         const { cleanText, signal } = stripPushbackSignal(answer);
         answer = cleanText;
@@ -1832,13 +1969,13 @@ app.post('/api/chat/message', async (req, res) => {
       const oldMilestone = session.currentMilestone;
 
       const presentText = await callClaude(
-        milestonePresentSystem(oldMilestone, formatRunHistoryForPrompt(session)),
-        session.messages
+        milestonePresentSystem(oldMilestone, formatRunHistoryForPrompt(session), session.candidateName),
+        toClaudeMessages(session.messages)
       );
 
       const detectNote = await callClaude(
         milestoneDetectSystem(oldMilestone, message),
-        session.messages
+        toClaudeMessages(session.messages)
       );
       console.log(`[milestone-clarifying-question] ${detectNote}`);
 
@@ -1846,7 +1983,7 @@ app.post('/api/chat/message', async (req, res) => {
     }
 
     // Record the assistant turn and return the minimal client surface.
-    session.messages.push({ role: 'assistant', content: answer });
+    session.messages.push({ role: 'assistant', content: answer, timestamp: new Date().toISOString() });
     // Persist the mutated session before responding, so a restart between this
     // turn and the next does not lose the transcript or milestone position.
     await saveSession(conversationId, session);
@@ -1888,8 +2025,14 @@ app.post('/api/track-event', async (req, res) => {
 //   - behavioralSignals: paste + tab/focus-loss telemetry
 // Read-only, advisory-only, never called by the candidate-facing UI, never
 // affects grading. Unknown conversation_id -> 404 (never leaks raw session).
+// Reviewer-only: gated behind the same shared x-admin-secret used by the
+// /api/admin/otp/* routes (fails closed 503 if ADMIN_SECRET is unset, 401 on
+// a mismatched/missing header) — this endpoint used to have no auth at all,
+// so anyone who guessed a conversation_id could pull a candidate's full
+// integrity report.
 // ---------------------------------------------------------------------------
 app.get('/api/session/:conversation_id/integrity-summary', async (req, res) => {
+  if (!requireAdminAuth(req, res)) return;
   const { conversation_id } = req.params;
   const session = await loadSession(conversation_id);
   if (!session) {
@@ -1949,6 +2092,17 @@ app.get('/api/session/:conversation_id/integrity-summary', async (req, res) => {
       count: Array.isArray(session.resetEvents) ? session.resetEvents.length : 0,
       events: Array.isArray(session.resetEvents) ? session.resetEvents : [],
     },
+    // Section 5d follow-up: every Run/Submit attempt this session made, with
+    // its SQL text and timestamp, so a reviewer can see what changed between
+    // attempts instead of only the final submitted query. Previously computed
+    // and persisted only for chat-prompt grounding, never returned by any API.
+    run_history: Array.isArray(session.runHistory) ? session.runHistory : [],
+    // Full chat transcript, so a reviewer can see how the candidate reasoned
+    // through the problem, not just what they submitted at the end.
+    messages: Array.isArray(session.messages) ? session.messages : [],
+    // Milestone-track hints the candidate explicitly requested, tiered and
+    // timestamped, so a reviewer can weigh how much help they got.
+    hints: Array.isArray(session.hints) ? session.hints : [],
   });
 });
 
@@ -2139,6 +2293,13 @@ app.post('/api/session/new', async (req, res) => {
 // This returns the candidate's own transcript and progress only. It carries no
 // answer-key data: grading detail (final_report / intermediate_diagnostic) is
 // stripped in /api/grade and never stored on the session.
+//
+// Hard lock: once a session is done (sessionExpiryReason returns non-null —
+// either time-based expiry or a completed milestone track), this used to keep
+// replaying the full transcript and last-saved editor SQL indefinitely, with
+// no login required. It now returns only a minimal "ended" shape — no
+// messages, no editorSql, no milestone/problem content — so a finished
+// session's link can't be reopened to view or resume it.
 // ---------------------------------------------------------------------------
 app.get('/api/session/:cid', async (req, res) => {
   const id = req.params.cid;
@@ -2146,11 +2307,21 @@ app.get('/api/session/:cid', async (req, res) => {
   if (!session) {
     return res.json({ exists: false });
   }
+
+  const endedReason = sessionExpiryReason(session);
+  if (endedReason) {
+    return res.json({ exists: true, ended: true, reason: endedReason });
+  }
+
   return res.json({
     exists: true,
     conversation_id: id,
     stage: session.stage,
     createdAt: session.createdAt,
+    // So the client can compute a countdown without hardcoding the TTL
+    // (which is configurable via TEST_SESSION_TTL_MINUTES) — see the
+    // progress-indicator timer in src/main.js.
+    testSessionTtlMinutes: TEST_SESSION_TTL_MINUTES,
     problemChoice: session.problemChoice ?? null,
     currentMilestone: session.currentMilestone,
     behavioralSignals: session.behavioralSignals ?? [],
@@ -2186,6 +2357,13 @@ app.post('/api/session/:cid/editor-sql', async (req, res) => {
   if (!session) {
     // Unknown/expired session: nothing to attach this to. Not an error the
     // candidate should ever see — just a no-op.
+    return res.json({ ok: true, saved: false });
+  }
+
+  // Hard lock: a finished session's editor content is frozen. Silently no-op
+  // rather than error, matching the unknown-session behavior above — an
+  // autosave racing against session end should never surface to the candidate.
+  if (sessionExpiryReason(session)) {
     return res.json({ ok: true, saved: false });
   }
 

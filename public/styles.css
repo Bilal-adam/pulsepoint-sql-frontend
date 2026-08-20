@@ -51,6 +51,45 @@ body {
   letter-spacing: 0.2px;
 }
 
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+
+/* Progress/timer indicator — question-of-N (Milestone only) + countdown. */
+.progress-indicator {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.progress-indicator .progress-label {
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+}
+
+.progress-indicator .progress-value {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.progress-indicator .progress-timer {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 8px;
+}
+
+.progress-indicator .progress-timer.progress-timer-warn {
+  color: #fbbf24;
+  border-color: var(--warn);
+}
+
 .milestone {
   display: flex;
   align-items: center;
@@ -193,6 +232,61 @@ body {
   min-height: 0;
   overflow: auto;
   padding: 16px;
+}
+
+/* Run history — every Run attempt since the last Submit (see
+   renderRunHistory() in main.js). Capped height + its own scroll so a long
+   run list can't push the Output pane's live results out of view. */
+.run-history {
+  flex-shrink: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border);
+  padding: 14px 16px;
+}
+
+.run-history-head {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--muted);
+  margin-bottom: 10px;
+}
+
+.run-entry {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+}
+
+.run-entry:last-child {
+  margin-bottom: 0;
+}
+
+.run-entry-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.run-entry-status.error {
+  color: var(--error-text);
+}
+
+.run-entry-status.ok {
+  color: #4ade80;
+}
+
+.run-entry-sql {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .message {
@@ -495,6 +589,79 @@ tbody tr:nth-child(even) {
   margin-top: 22px;
   display: flex;
   justify-content: flex-end;
+}
+
+/* Submit confirmation modal — same backdrop/card pattern as the identity
+   modal above, shown on every Submit click so a mis-click can't end an
+   attempt without warning. */
+.confirm-modal-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.6);
+  z-index: 1000;
+  align-items: center;
+  justify-content: center;
+}
+
+.confirm-modal-backdrop.visible {
+  display: flex;
+}
+
+.confirm-modal {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 24px 28px;
+  max-width: 360px;
+  width: 90%;
+}
+
+.confirm-modal h2 {
+  margin: 0 0 8px 0;
+  font-size: 16px;
+  color: var(--text);
+}
+
+.confirm-modal p {
+  margin: 0 0 20px 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.confirm-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.btn-cancel {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+/* Session-ended lock screen — shown in place of the editor/output/chat panes
+   once a candidate's session is done (submitted or expired), so a finished
+   session's link can no longer be reopened to view or resume it. */
+.session-ended {
+  display: none;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 40px 20px;
+}
+
+.session-ended.visible {
+  display: flex;
+}
+
+.session-ended p {
+  color: var(--muted);
+  font-size: 15px;
+  max-width: 420px;
 }
 
 @media (max-width: 768px) {

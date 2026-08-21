@@ -549,7 +549,17 @@ function renderPushbackSummary(summary) {
     rawContainer.style.display = 'none';
   }
 
-  const s = summary || {};
+  // Milestone-track sessions never produce this signal at all (it's a
+  // screening-only mechanism) — the server sends null for them. Show that
+  // as "not applicable," not as a zeroed-out shape that reads identically
+  // to "we checked and nothing fired."
+  if (summary === null || summary === undefined) {
+    lineEl.appendChild(document.createTextNode('Not applicable — this session is on the milestone track.'));
+    detailContainer.appendChild(createEmptyState('Screening pushback signals only apply to screening-track sessions.'));
+    return;
+  }
+
+  const s = summary;
   const counts = s.verdict_counts || {};
   const detail = Array.isArray(s.detail) ? s.detail : [];
 

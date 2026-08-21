@@ -685,6 +685,23 @@ app.post('/api/grade', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
       `[/api/grade] FULL upstream response (server-side only): ${JSON.stringify(body)}`
     );
 
+    // Diagnostic for "a seemingly-correct submission came back fail/pass
+    // mismatch" reports: one line correlating the session's authoritative
+    // milestone against what the client itself believed it was answering,
+    // plus whether this session was just silently recreated (which resets
+    // currentMilestone back to "basic" and would explain a milestone-answer
+    // mismatch). client_reported_milestone is only ever used server-side as
+    // a fallback for sessionless callers (see comment above) — logging it
+    // here is purely to catch client/server milestone drift after the fact.
+    if (session && milestone !== undefined && milestone !== effectiveMilestone) {
+      console.log(
+        `[/api/grade] MILESTONE MISMATCH conversation_id=${conversation_id} ` +
+          `client_reported_milestone=${JSON.stringify(milestone)} ` +
+          `server_effective_milestone=${effectiveMilestone} ` +
+          `session_was_just_reset=${gradeSessionWasReset} overall=${body.overall ?? null}`
+      );
+    }
+
     // Emit the behavioral signal as a single structured server-side log line.
     // These metrics are advisory only and MUST NOT be added to the response.
     console.log(
@@ -2102,7 +2119,11 @@ app.get('/api/session/:conversation_id/integrity-summary', async (req, res) => {
     },
     total_submissions: runSignals.length,
     submissions_with_bulk_pattern: runSignals.filter((r) => r.bulk_pattern).length,
-    screening_pushback_summary: (() => {
+    // Screening-track only: this signal is never produced on the milestone
+    // track (see POST /api/chat/message), so a milestone-track session must
+    // report null here, not a zeroed-out shape indistinguishable from "we
+    // looked and found nothing." Mirrors the current_milestone gate above.
+    screening_pushback_summary: session.stage !== 'screening' ? null : (() => {
       const signals = Array.isArray(session.pushbackSignals) ? session.pushbackSignals : [];
       const verdictCounts = { pending: 0, genuine: 0, ai_leaning: 0, inconclusive: 0 };
       signals.forEach((s) => { if (verdictCounts[s.verdict] !== undefined) verdictCounts[s.verdict] += 1; });

@@ -102,12 +102,33 @@ const SUBMISSION_COLUMNS = [
   { label: 'Source' },
   { label: 'Milestone / Problem' },
   { label: 'Overall' },
+  { label: 'Fail Reason', title: 'Column-name-only breakdown of why this submission didn\'t match — never the actual expected/answer values, just which required columns were missing or which extra columns the query produced.' },
   { label: 'Num Runs' },
   { label: 'Growth Ratio', title: 'First run\'s SQL length divided by the final submitted SQL length.' },
   { label: 'Time to First Run (s)', title: 'Seconds from page load to the candidate\'s first Run click.' },
   { label: 'Duration (s)', title: 'How long the grading call itself took to execute — not candidate time.' },
   { label: 'Bulk Pattern', title: 'Flags a submission made after only one run, with that run already matching the final answer (no iteration).' },
 ];
+
+// Column-name-only breakdown of why a submission didn't match — never the
+// actual expected/actual VALUES (that stays server-side; see server.js's
+// fail_reason comment in POST /api/grade). Added after the 2026-08-21 SQL
+// Chatbot meeting, where a reviewer had no way to tell "genuine logic bug"
+// apart from "candidate just didn't alias a column to the required name."
+function formatFailReason(fr) {
+  if (!fr) return '—';
+  const parts = [];
+  if (Array.isArray(fr.missing_columns) && fr.missing_columns.length) {
+    parts.push(`missing: ${fr.missing_columns.join(', ')}`);
+  }
+  if (Array.isArray(fr.unexpected_columns) && fr.unexpected_columns.length) {
+    parts.push(`unexpected: ${fr.unexpected_columns.join(', ')}`);
+  }
+  if (fr.had_value_mismatches) {
+    parts.push('value mismatches');
+  }
+  return parts.length ? parts.join('; ') : '—';
+}
 
 function renderSubmissions(submissions) {
   const container = $('submissions-content');
@@ -142,6 +163,7 @@ function renderSubmissions(submissions) {
       fmt(row.source),
       row.milestone !== null && row.milestone !== undefined ? row.milestone : fmt(row.problem),
       fmt(row.overall),
+      formatFailReason(row.fail_reason),
       fmt(row.num_runs),
       fmt(row.growth_ratio, 3),
       fmt(row.time_to_first_run_seconds, 2),
@@ -589,6 +611,13 @@ function renderPushbackSummary(summary) {
       const li = document.createElement('li');
       li.className = 'detail-item';
       const parts = [`Trigger ${fmt(entry.trigger)}`, `verdict: ${fmt(entry.verdict)}`];
+      // source distinguishes a model-emitted signal from the deterministic
+      // typing-speed backstop (see detectTypingSpeedHeuristic in server.js) —
+      // older entries predate this field and fall back to "model".
+      parts.push(`source: ${fmt(entry.source || 'model')}`);
+      if (entry.detail) {
+        parts.push(fmt(entry.detail));
+      }
       if (entry.timestamp !== undefined && entry.timestamp !== null) {
         parts.push(fmt(entry.timestamp));
       }

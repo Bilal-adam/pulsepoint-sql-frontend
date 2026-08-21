@@ -730,6 +730,31 @@ app.post('/api/grade', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
       error: clientError,
     };
 
+    // Reviewer-only "why did this fail" breakdown (never sent to the candidate
+    // — only persisted below for the integrity-summary endpoint). Structural
+    // only: column NAMES the candidate's own query produced/omitted, never any
+    // expected/actual VALUE (that's the actual answer-key data and stays fully
+    // server-side, per the comment above). missing_columns/unexpected_columns
+    // are just the required-column names already given to the candidate in
+    // the problem statement, or the candidate's own output column names, so
+    // surfacing them leaks nothing. This exists because a reviewer watching a
+    // "correct-looking" submission come back FAIL has no way today to tell a
+    // genuine logic bug apart from something as mundane as a missing/renamed
+    // column alias -- see the 2026-08-21 SQL Chatbot meeting, where exactly
+    // that ambiguity is what made a real FAIL look like a grading bug.
+    const finalReport = body.final_report;
+    const failReason =
+      finalReport &&
+      (finalReport.missing_columns?.length ||
+        finalReport.unexpected_columns?.length ||
+        finalReport.cell_mismatches?.length)
+        ? {
+            missing_columns: finalReport.missing_columns || [],
+            unexpected_columns: finalReport.unexpected_columns || [],
+            had_value_mismatches: Boolean(finalReport.cell_mismatches?.length),
+          }
+        : null;
+
     // When this submission is tied to a chat session, this is the single point
     // where the milestone advances (on a pass) and where the chat panel gets an
     // interviewer-style relay of the result — WITHOUT the candidate typing into
@@ -759,6 +784,7 @@ app.post('/api/grade', globalSqlLimiter, perIpSqlLimiter, async (req, res) => {
         time_to_first_run_seconds: behavior.time_to_first_run_seconds,
         duration_seconds: gradeDurationSeconds,
         bulk_pattern: behavior.bulk_pattern,
+        fail_reason: failReason,
       });
 
       // Section 5d: capture this submission in the same bounded run history Run
@@ -959,6 +985,12 @@ function newSessionObject(stage, candidateName = null, candidateEmail = null) {
     problemChoice: null,
     // milestone-only:
     currentMilestone: 'basic',
+    // Tracks which milestones have already had their required-output-column
+    // list deterministically confirmed to the candidate (see
+    // ensureMilestoneColumnsStated()) — fires once per milestone, on
+    // whichever chat turn first lands after that milestone becomes current.
+    // { basic: true, intermediate: true, ... } as milestones are covered.
+    milestoneColumnsStated: {},
     // Advisory behavioral integrity signals (paste + focus-loss), appended by
     // /api/grade (batched) and /api/track-event (beacon). Never affects grading.
     behavioralSignals: [],
@@ -1422,6 +1454,37 @@ function stripPushbackSignal(rawText) {
   return { cleanText, signal };
 }
 
+// Deterministic ai_leaning backstop for screening followups, independent of
+// the model's own tag. Raised in the 2026-08-21 SQL Chatbot meeting: the
+// model-emitted signal is best-effort (no fallback if it stays silent), and
+// blur-event tracking cannot see an overlay AI tool at all since it never
+// switches windows. A reply that is both long and answered near-instantly is
+// a plausible sign of exactly that — an answer inserted by a tool rather than
+// typed — so this adds a second, independent detector with a different blind
+// spot than blur events. Intentionally conservative (long reply + very short
+// elapsed time only) to keep false positives on genuine fast typists low;
+// it only ever ADDS a signal when the model's tag stayed silent, never
+// overrides or removes one the model did emit.
+const HEURISTIC_AI_LEANING_MIN_REPLY_CHARS = 60;
+const HEURISTIC_AI_LEANING_MAX_ELAPSED_SECONDS = 2;
+
+function detectTypingSpeedHeuristic(replyText, priorAssistantMessage, replyTimestamp) {
+  if (!priorAssistantMessage || priorAssistantMessage.role !== 'assistant') return null;
+  if (typeof replyText !== 'string' || replyText.length < HEURISTIC_AI_LEANING_MIN_REPLY_CHARS) {
+    return null;
+  }
+  const elapsedSeconds =
+    (new Date(replyTimestamp).getTime() - new Date(priorAssistantMessage.timestamp).getTime()) / 1000;
+  if (!Number.isFinite(elapsedSeconds) || elapsedSeconds < 0) return null;
+  if (elapsedSeconds >= HEURISTIC_AI_LEANING_MAX_ELAPSED_SECONDS) return null;
+  return {
+    trigger: null,
+    verdict: 'ai_leaning',
+    source: 'heuristic-typing-speed',
+    detail: `${replyText.length} chars in ${elapsedSeconds.toFixed(2)}s`,
+  };
+}
+
 // Screening, later turns: collapses Dify's Knowledge Retrieval + Extract Concept
 // + Fire Pushback/Fallback into one call, with the curated library inlined.
 function screeningFollowupSystem(runHistoryBlock = '', shouldInviteCode = false, problemChoice = '') {
@@ -1494,6 +1557,54 @@ wording in any way.`;
 }
 
 // Milestone: present the current milestone's task (and greet on the first turn).
+// Cumulative required output-column names per milestone — must stay in sync
+// with the "present this task" column lists inside milestonePresentSystem()
+// below, and with MILESTONE_COLUMNS in the grading service's run_query.py
+// (a separate repo; there is no shared import between them, so this is
+// intentionally duplicated — keep both in sync by hand if either changes).
+const MILESTONE_REQUIRED_COLUMNS = {
+  basic: ['num_days_active', 'first_seen_date', 'last_seen_date'],
+  intermediate: ['num_days_active', 'first_seen_date', 'last_seen_date', 'total_sessions', 'distinct_devices'],
+  advanced: [
+    'num_days_active', 'first_seen_date', 'last_seen_date', 'total_sessions', 'distinct_devices',
+    'max_device', 'max_device_sessions', 'top_transition', 'device_switches',
+    'multi_device_days', 'longest_same_device_streak',
+  ],
+};
+
+// Deterministic backstop, same established pattern as ensurePracticeLink()
+// and ensureWriteSqlInvitation(): milestonePresentSystem() already instructs
+// the model to state the current milestone's exact required column names,
+// but that is a generated response, not a guarantee — raised in the
+// 2026-08-21 SQL Chatbot meeting as "we're not showing what exactly the
+// output we're looking for" when a new milestone starts. This also narrows
+// the most likely explanation for a submission that "looks correct" but
+// grades FAIL: the grading service matches column names exactly
+// (case-sensitive) with no auto-mapping, so a candidate who was never
+// clearly told the required names is prone to alias their output
+// differently and fail on that alone, not on logic.
+//
+// Fires at most once per milestone (tracked in session.milestoneColumnsStated)
+// — first checks whether the model's own text already named every required
+// column; only appends the explicit list if something is missing, so a
+// compliant response is left untouched.
+function ensureMilestoneColumnsStated(answerText, milestone, session) {
+  const text = typeof answerText === 'string' ? answerText : '';
+  const required = MILESTONE_REQUIRED_COLUMNS[milestone];
+  if (!required) return text;
+
+  if (!session.milestoneColumnsStated || typeof session.milestoneColumnsStated !== 'object') {
+    session.milestoneColumnsStated = {};
+  }
+  if (session.milestoneColumnsStated[milestone]) return text;
+  session.milestoneColumnsStated[milestone] = true;
+
+  const missing = required.filter((col) => !text.includes(col));
+  if (missing.length === 0) return text;
+
+  return `${text}\n\nRequired output columns for this milestone: ${required.join(', ')}.`;
+}
+
 function milestonePresentSystem(oldMilestone, runHistoryBlock = '', candidateName = null) {
   return `You are conducting a live SQL interview for a senior-level candidate. This is a multi-part problem with three difficulty milestones: basic, intermediate, and advanced. The candidate's current milestone is given below — only present the problem for that milestone. Do not mention or hint at the other milestones' extra requirements.
 
@@ -1960,8 +2071,28 @@ app.post('/api/chat/message', async (req, res) => {
           if (!Array.isArray(session.pushbackSignals)) session.pushbackSignals = [];
           session.pushbackSignals.push({
             ...signal,
+            source: 'model',
             timestamp: new Date().toISOString(),
           });
+        } else {
+          // Model stayed silent — try the deterministic backstop before
+          // giving up on this turn entirely. The candidate's just-pushed
+          // message is the last entry in session.messages; the one before it
+          // is the assistant's prior turn (the question this replies to).
+          const candidateMsg = session.messages[session.messages.length - 1];
+          const priorAssistantMsg = session.messages[session.messages.length - 2];
+          const heuristicSignal = detectTypingSpeedHeuristic(
+            candidateMsg?.content,
+            priorAssistantMsg,
+            candidateMsg?.timestamp
+          );
+          if (heuristicSignal) {
+            if (!Array.isArray(session.pushbackSignals)) session.pushbackSignals = [];
+            session.pushbackSignals.push({
+              ...heuristicSignal,
+              timestamp: new Date().toISOString(),
+            });
+          }
         }
 
         // Resolve the approach-discussion thread so the NEXT turn transitions
@@ -2005,7 +2136,7 @@ app.post('/api/chat/message', async (req, res) => {
       );
       console.log(`[milestone-clarifying-question] ${detectNote}`);
 
-      answer = presentText;
+      answer = ensureMilestoneColumnsStated(presentText, oldMilestone, session);
     }
 
     // Record the assistant turn and return the minimal client surface.
@@ -2095,6 +2226,10 @@ app.get('/api/session/:conversation_id/integrity-summary', async (req, res) => {
       // entries, which never make a synchronous grading call.
       duration_seconds: r.duration_seconds ?? null,
       bulk_pattern: r.bulk_pattern,
+      // Structural "why did this fail" breakdown (column names only, never
+      // answer-key values) -- null when the submission passed outright or
+      // predates this field. See the fail_reason comment in POST /api/grade.
+      fail_reason: r.fail_reason ?? null,
     })),
     paste_summary: {
       // Paste is now blocked before insertion (see src/main.js) — these are
